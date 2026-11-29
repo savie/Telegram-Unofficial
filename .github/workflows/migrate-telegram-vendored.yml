@@ -92,7 +92,7 @@ jobs:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
         run: |
           set -euo pipefail
-          current_revision="$(tr -d '\\r\\n' < UPSTREAM_TELEGRAM_COMMIT)"
+          current_revision="$(cat UPSTREAM_TELEGRAM_COMMIT)"
           test -n "$current_revision" || {
             echo "::error::Could not read the current upstream revision marker."
             exit 1
@@ -218,7 +218,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "build: migrate Telegram source matching official release"
+          git commit -m "build: migrate latest Telegram upstream source"
           git push origin HEAD:master
 
       - name: Dispatch Android build
