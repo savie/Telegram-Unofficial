@@ -164,23 +164,25 @@ jobs:
           current_key = (parse(current_version), int(current_code))
           new_key = (parse(new_version), int(new_code))
 
-          if new_key < current_key:
-              raise SystemExit("::error::Published source tag is older than the vendored Telegram source; refusing downgrade.")
-
-          changed = new_sha != current_sha or new_key > current_key
+          pending = new_key < current_key
+          changed = not pending and (new_sha != current_sha or new_key > current_key)
           with open(output, "a", encoding="utf-8") as stream:
-              stream.write(f"changed={'true' if changed else 'false'}\n")
-          print("New published source release detected." if changed else "Vendored source already matches the latest published source release.")
+              stream.write(f"changed={'true' if changed else 'false'}\\n")
+              stream.write(f"pending={'true' if pending else 'false'}\\n")
+          if pending:
+              print("The public source tags are behind the vendored version; waiting for the matching Telegram source.")
+          else:
+              print("New published source release detected." if changed else "Vendored source already matches the latest published source release.")
           PY
 
-      - name: Report that Telegram has no published source tag yet
-        if: steps.release.outputs.available != 'true'
+      - name: Report that Telegram has no matching published source yet
+        if: steps.release.outputs.available != 'true' || steps.source.outputs.pending == 'true'
         shell: bash
         run: |
           {
             echo "## Telegram Android source update pending"
             echo
-            echo "No published release source tag is currently available in DrKLO/Telegram."
+            echo "The matching Telegram Android source release is not yet available in DrKLO/Telegram."
             echo "No migration or Android build was started. This check will retry on the next hourly run."
           } >> "$GITHUB_STEP_SUMMARY"
 
