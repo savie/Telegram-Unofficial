@@ -329,5 +329,6 @@ jobs:
             printf '%s\n' "- New source detected: ${SOURCE_CHANGED:-not checked}"
             printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
             echo "- Build dispatch: only after a successful migration commit"
-            echo "- Source: DrKLO/Telegram published release tags"\n          echo "- Schedule: hourly"
+            echo "- Source: DrKLO/Telegram published release tags"
+            echo "- Schedule: hourly"
           } >> "$GITHUB_STEP_SUMMARY"
