@@ -1,10 +1,13 @@
 name: Migrate Telegram Android to Vendored Source
 
 on:
+  schedule:
+    - cron: "0 2 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: vendor-telegram-source-migration-master
@@ -12,9 +15,9 @@ concurrency:
 
 jobs:
   vendor-source:
-    name: Move Telegram source into upstream/
+    name: Check Play Store and migrate matching Telegram source
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout Tele-ß master
         uses: actions/checkout@v5
@@ -35,10 +38,63 @@ jobs:
             echo "::error::Explicit migration trigger file is missing."
             exit 1
           }
+          test -f UPSTREAM_TELEGRAM_COMMIT
+          test -f upstream/gradle.properties
 
-      - name: Fetch current Telegram Android upstream recursively
-        id: upstream
+      - name: Read Telegram version from Google Play Store
+        id: playstore
         shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check google-play-scraper
+          python3 - <<'PY'
+          import os
+          from google_play_scraper import app
+
+          details = app(
+              "org.telegram.messenger",
+              lang="en",
+              country="us",
+          )
+          version = details.get("version")
+          if not version or version.lower() in {"varies with device", "n/a"}:
+              raise SystemExit("Google Play Store did not return a usable version.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version.strip()}\\n")
+          print(f"Google Play Store Telegram version: {version}")
+          PY
+
+      - name: Check whether the Play Store version changed
+        id: version
+        shell: bash
+        env:
+          PLAY_STORE_VERSION: ${{ steps.playstore.outputs.version }}
+        run: |
+          set -euo pipefail
+          current_version="$(sed -n 's/^APP_VERSION_NAME=//p' upstream/gradle.properties | head -n 1)"
+          test -n "$current_version" || {
+            echo "::error::Could not read APP_VERSION_NAME from vendored source."
+            exit 1
+          }
+
+          echo "Current vendored version: $current_version"
+          echo "Google Play Store version: $PLAY_STORE_VERSION"
+
+          if [ "$PLAY_STORE_VERSION" = "$current_version" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Play Store version is unchanged; migration and build are not required."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Play Store version changed; searching for matching upstream source."
+          fi
+
+      - name: Fetch Telegram source and verify exact app version
+        id: upstream
+        if: steps.version.outputs.changed == 'true'
+        shell: bash
+        env:
+          PLAY_STORE_VERSION: ${{ steps.playstore.outputs.version }}
         run: |
           set -euo pipefail
           source="$RUNNER_TEMP/telegram-upstream"
@@ -48,7 +104,7 @@ jobs:
             --recurse-submodules \
             --shallow-submodules \
             --jobs 8 \
-            https://github.com/TelegramOrg/Telegram-Android.git "$source"
+            https://github.com/TelegramMessenger/Telegram-Android.git "$source"
 
           git -C "$source" submodule sync --recursive
           git -C "$source" submodule update --init --recursive --jobs 8
@@ -58,28 +114,44 @@ jobs:
             exit 1
           fi
 
+          source_version="$(sed -n 's/^APP_VERSION_NAME=//p' "$source/gradle.properties" | head -n 1)"
+          if [ -z "$source_version" ]; then
+            echo "::error::Could not read APP_VERSION_NAME from Telegram upstream."
+            exit 1
+          fi
+
+          echo "Play Store version: $PLAY_STORE_VERSION"
+          echo "Telegram source version: $source_version"
+
+          if [ "$source_version" != "$PLAY_STORE_VERSION" ]; then
+            echo "Matching Telegram source is not available yet; the next weekly run will retry."
+            echo "source_ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           revision="$(git -C "$source" rev-parse HEAD)"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "Using current Telegram Android upstream HEAD: $revision"
+          echo "source_version=$source_version" >> "$GITHUB_OUTPUT"
+          echo "source_ready=true" >> "$GITHUB_OUTPUT"
+          echo "Verified Telegram source $revision for version $source_version."
 
           test -f "$source/gradlew"
           test -f "$source/TMessagesProj/build.gradle"
           test -d "$source/TMessagesProj_AppStandalone"
           test -f "$source/TMessagesProj_Modules/media/core_settings.gradle"
 
-      - name: Move Telegram source from root into upstream/
+      - name: Move Telegram source from root into upstream
+        if: steps.upstream.outputs.source_ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
           source="$RUNNER_TEMP/telegram-upstream"
           destination="upstream"
 
-          # Replace any previous vendored directory or submodule with a plain directory.
           git rm -rf --ignore-unmatch "$destination"
           rm -rf "$destination"
           mkdir -p "$destination"
 
-          # Preserve Tele-ß-owned root paths; copy Telegram source as regular files.
           rsync -a --delete \
             --exclude='.git' \
             --exclude='.git/' \
@@ -91,8 +163,6 @@ jobs:
             --exclude='docs/' \
             "$source/" "$destination/"
 
-          # Remove only root-level paths that belong to Telegram upstream.
-          # The explicit Tele-ß paths above are never removed.
           while IFS= read -r -d '' entry; do
             name="$(basename "$entry")"
             case "$name" in
@@ -110,7 +180,6 @@ jobs:
             ! -name 'docs' \
             ! -name '.gitmodules' -print0)
 
-          # The upstream .gitmodules is metadata; vendored submodule contents are files.
           rm -f .gitmodules
           rm -rf "$source"
 
@@ -128,8 +197,18 @@ jobs:
           test ! -e TMessagesProj
           test ! -e TMessagesProj_AppStandalone
 
+      - name: Update upstream revision marker
+        if: steps.upstream.outputs.source_ready == 'true'
+        shell: bash
+        env:
+          UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
+        run: |
+          set -euo pipefail
+          printf '%s\\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
+
       - name: Verify vendored layout and stage exact changes
         id: changes
+        if: steps.upstream.outputs.source_ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -143,6 +222,8 @@ jobs:
           test -f upstream/gradlew
           test -f upstream/TMessagesProj/build.gradle
           test -d upstream/TMessagesProj_AppStandalone
+          test -f upstream/TMessagesProj_Modules/media/core_settings.gradle
+          test -f UPSTREAM_TELEGRAM_COMMIT
           test -f .github/workflows/migrate-telegram-vendored.yml
           test -f .migration/run-vendoring
           test -d docs
@@ -155,8 +236,8 @@ jobs:
 
           git diff --cached --stat
           if git diff --cached --quiet; then
-            echo "Repository already matches the vendored layout."
             echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Vendored source already matches the selected upstream revision."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
@@ -168,24 +249,43 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "build: move Telegram source into upstream directory"
+          git commit -m "build: migrate Telegram source matching Play Store version"
           git push origin HEAD:master
 
+      - name: Dispatch Android build
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "build-android.yml",
+              ref: "master",
+              inputs: { branch: "master" }
+            });
+
       - name: Publish migration summary
+        if: always()
         shell: bash
         env:
-          UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
+          PLAY_STORE_VERSION: ${{ steps.playstore.outputs.version }}
+          SOURCE_VERSION: ${{ steps.upstream.outputs.source_version }}
+          SOURCE_REVISION: ${{ steps.upstream.outputs.revision }}
+          VERSION_CHANGED: ${{ steps.version.outputs.changed }}
+          SOURCE_READY: ${{ steps.upstream.outputs.source_ready }}
+          MIGRATION_CHANGED: ${{ steps.changes.outputs.changed }}
         run: |
           {
-            echo "## Telegram Android source migration"
+            echo "## Telegram Android migration"
             echo
-            echo "- Upstream: `TelegramOrg/Telegram-Android`"
-            echo "- Upstream HEAD: `$UPSTREAM_REVISION`"
-            echo "- Destination: `upstream/`"
-            echo "- Telegram source previously at root: moved out of root"
-            echo "- Stale files in vendored source: removed"
-            echo "- Recursive upstream submodules: flattened into regular files"
-            echo "- Tele-ß-owned root paths: preserved"
-            echo "- Git submodule metadata: absent"
-            echo "- Branch: `master`"
+            printf '%s\\n' "- Google Play Store version: ${PLAY_STORE_VERSION:-not available}"
+            printf '%s\\n' "- Vendored version changed: ${VERSION_CHANGED:-not checked}"
+            printf '%s\\n' "- Matching source available: ${SOURCE_READY:-not checked}"
+            printf '%s\\n' "- Source version: ${SOURCE_VERSION:-not available}"
+            printf '%s\\n' "- Source revision: ${SOURCE_REVISION:-not available}"
+            printf '%s\\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
+            echo "- Build dispatch: runs only after a migration commit"
+            echo "- Schedule: every Monday at 09:00 WIB"
           } >> "$GITHUB_STEP_SUMMARY"
