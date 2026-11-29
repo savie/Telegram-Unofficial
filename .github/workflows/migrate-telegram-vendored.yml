@@ -52,16 +52,19 @@ jobs:
           set -euo pipefail
           repository="https://github.com/DrKLO/Telegram.git"
           stable_page="$RUNNER_TEMP/telegram-stable.html"
+          master_props="$RUNNER_TEMP/telegram-master-gradle.properties"
           curl --fail --silent --show-error --location --retry 3 \
             https://t.me/s/TAndroidAPK -o "$stable_page"
           refs="$(git ls-remote --tags --refs "$repository" 'refs/tags/release-*' | awk '{print $2}')"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/DrKLO/Telegram/master/gradle.properties -o "$master_props"
 
-          python3 - "$stable_page" "$refs" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$stable_page" "$refs" "$master_props" "$GITHUB_OUTPUT" <<'PY'
           import html
           import re
           import sys
 
-          page_path, refs, output = sys.argv[1:]
+          page_path, refs, master_props_path, output = sys.argv[1:]
           page = html.unescape(open(page_path, encoding="utf-8").read())
           stable_matches = re.findall(r"(\d+\.\d+\.\d+)\s*\((\d+)\)", page)
           if not stable_matches:
@@ -84,13 +87,24 @@ jobs:
 
           matching = [tag for key, tag in tags if key == stable_key]
           latest_source = max(tags)[1] if tags else "none"
+          props = open(master_props_path, encoding="utf-8").read()
+          master_version_match = re.search(r"^APP_VERSION_NAME=(.+)$", props, re.MULTILINE)
+          master_code_match = re.search(r"^APP_VERSION_CODE=(\d+)$", props, re.MULTILINE)
+          master_matches = (
+              master_version_match is not None
+              and master_code_match is not None
+              and master_version_match.group(1).strip() == stable_version
+              and int(master_code_match.group(1)) == stable_code
+          )
+
+          source_ref = matching[0] if matching else ("master" if master_matches else "")
           with open(output, "a", encoding="utf-8") as stream:
               stream.write(f"stable_version={stable_version}\n")
               stream.write(f"stable_version_code={stable_code}\n")
               stream.write(f"latest_source_tag={latest_source}\n")
-              if matching:
+              if source_ref:
                   stream.write("available=true\n")
-                  stream.write(f"tag={matching[0]}\n")
+                  stream.write(f"tag={source_ref}\n")
                   stream.write(f"version={stable_version}\n")
                   stream.write(f"version_code={stable_code}\n")
               else:
@@ -99,8 +113,10 @@ jobs:
 
           if matching:
               print(f"Matching Telegram stable source tag found: {matching[0]}")
+          elif master_matches:
+              print("Telegram master source matches the latest stable release.")
           else:
-              print(f"Telegram stable is {stable_version} ({stable_code}), but no matching published source tag exists yet.")
+              print(f"Telegram stable is {stable_version} ({stable_code}), but neither a matching source tag nor master source is published yet.")
               print(f"Latest source tag currently visible: {latest_source}")
           PY
 
@@ -109,7 +125,7 @@ jobs:
         if: steps.release.outputs.available == 'true'
         shell: bash
         env:
-          SOURCE_TAG: ${{ steps.release.outputs.tag }}
+          SOURCE_REF: ${{ steps.release.outputs.tag }}
           EXPECTED_VERSION: ${{ steps.release.outputs.version }}
           EXPECTED_VERSION_CODE: ${{ steps.release.outputs.version_code }}
         run: |
@@ -118,7 +134,7 @@ jobs:
           rm -rf "$source"
 
           git clone --depth 1 \
-            --branch "$SOURCE_TAG" \
+            --branch "$SOURCE_REF" \
             --recurse-submodules \
             --shallow-submodules \
             --jobs 8 \
@@ -159,7 +175,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           echo "Telegram source release: $source_version ($source_version_code)"
-          echo "Published source tag: $SOURCE_TAG"
+          echo "Published source ref: $SOURCE_REF"
           echo "Source revision: $revision"
 
       - name: Check whether a newer published source release exists
