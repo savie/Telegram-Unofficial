@@ -2,14 +2,6 @@ name: Sync Telegram Android Upstream
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - ".github/workflows/sync-telegram-upstream.yml"
-      - "UPSTREAM_TELEGRAM_COMMIT"
-  schedule:
-    - cron: "17 2 * * *"
 
 permissions:
   contents: write
@@ -124,16 +116,13 @@ jobs:
           source="$RUNNER_TEMP/telegram-upstream"
           destination="$GITHUB_WORKSPACE/upstream"
 
-          # This sync is scoped exclusively to upstream/. It never rsyncs to
-          # the repository root and never deletes Tele-ß-owned root files.
           mkdir -p "$destination"
-          rsync -a --delete             --exclude='.git'             --exclude='.git/'             --exclude='.gitmodules'             "$source/" "$destination/"
+          rsync -a --delete --exclude='.git' --exclude='.git/' --exclude='.gitmodules' "$source/" "$destination/"
 
-          # Git metadata and submodule manifests are not required for builds.
           find "$destination" -name .git -type d -prune -exec rm -rf {} +
           find "$destination" -name .git -type f -delete
           find "$destination" -name .gitmodules -type f -delete
-          printf '%s\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
+          printf '%s\\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
           rm -rf "$source"
 
           test -f upstream/gradlew
@@ -204,4 +193,5 @@ jobs:
             echo "- Recursive upstream submodules: flattened into regular files"
             echo "- Git metadata and .gitmodules manifests: excluded from vendored source"
             echo "- Git submodule entries: none"
+            echo "- Automatic schedule: disabled; manual dispatch only"
           } >> "$GITHUB_STEP_SUMMARY"
