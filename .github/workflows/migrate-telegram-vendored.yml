@@ -63,12 +63,15 @@ jobs:
 
           page_path, refs, output = sys.argv[1:]
           page = html.unescape(open(page_path, encoding="utf-8").read())
-          stable_match = re.search(r"(\d+\.\d+\.\d+)\s*\((\d+)\)", page)
-          if not stable_match:
+          stable_matches = re.findall(r"(\d+\.\d+\.\d+)\s*\((\d+)\)", page)
+          if not stable_matches:
               raise SystemExit("::error::Could not identify the latest Telegram Android stable version from @TAndroidAPK.")
 
-          stable_version = stable_match.group(1)
-          stable_code = int(stable_match.group(2))
+          stable_version, stable_code_text = max(
+              stable_matches,
+              key=lambda item: (tuple(map(int, item[0].split("."))), int(item[1]))
+          )
+          stable_code = int(stable_code_text)
           stable_key = (tuple(map(int, stable_version.split("."))), stable_code)
 
           pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
@@ -167,6 +170,9 @@ jobs:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
           STABLE_VERSION: ${{ steps.release.outputs.stable_version }}
           STABLE_VERSION_CODE: ${{ steps.release.outputs.stable_version_code }}
+          STABLE_VERSION: ${{ steps.release.outputs.stable_version }}
+          STABLE_VERSION_CODE: ${{ steps.release.outputs.stable_version_code }}
+          LATEST_SOURCE_TAG: ${{ steps.release.outputs.latest_source_tag }}
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.source_version }}
           UPSTREAM_VERSION_CODE: ${{ steps.upstream.outputs.source_version_code }}
         run: |
