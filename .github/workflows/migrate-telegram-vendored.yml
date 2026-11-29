@@ -170,8 +170,6 @@ jobs:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
           STABLE_VERSION: ${{ steps.release.outputs.stable_version }}
           STABLE_VERSION_CODE: ${{ steps.release.outputs.stable_version_code }}
-          STABLE_VERSION: ${{ steps.release.outputs.stable_version }}
-          STABLE_VERSION_CODE: ${{ steps.release.outputs.stable_version_code }}
           LATEST_SOURCE_TAG: ${{ steps.release.outputs.latest_source_tag }}
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.source_version }}
           UPSTREAM_VERSION_CODE: ${{ steps.upstream.outputs.source_version_code }}
@@ -348,6 +346,9 @@ jobs:
         if: always()
         shell: bash
         env:
+          STABLE_VERSION: ${{ steps.release.outputs.stable_version }}
+          STABLE_VERSION_CODE: ${{ steps.release.outputs.stable_version_code }}
+          LATEST_SOURCE_TAG: ${{ steps.release.outputs.latest_source_tag }}
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.source_version }}
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
           SOURCE_CHANGED: ${{ steps.source.outputs.changed }}
