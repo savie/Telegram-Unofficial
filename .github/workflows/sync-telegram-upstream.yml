@@ -187,8 +187,8 @@ jobs:
             echo "## Telegram Android upstream sync"
             echo
             echo "- Previous revision: ${CURRENT_REVISION:-not recorded}"
-            echo "- Current upstream HEAD: `$UPSTREAM_REVISION`"
-            echo "- Destination: `upstream/` only"
+            printf '%s\n' "- Current upstream HEAD: `$UPSTREAM_REVISION`"
+            printf '%s\n' "- Destination: `upstream/` only"
             echo "- Root Tele-ß files and directories: preserved"
             echo "- Recursive upstream submodules: flattened into regular files"
             echo "- Git metadata and .gitmodules manifests: excluded from vendored source"
