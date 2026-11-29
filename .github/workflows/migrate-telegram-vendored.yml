@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   vendor-source:
-    name: Check upstream source revision and migrate when changed
+    name: Check latest Telegram source and migrate
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -41,7 +41,7 @@ jobs:
           test -f UPSTREAM_TELEGRAM_COMMIT
           test -f upstream/gradle.properties
 
-      - name: Fetch official Telegram source and revision
+      - name: Fetch latest official Telegram Android source
         id: upstream
         shell: bash
         run: |
@@ -49,6 +49,8 @@ jobs:
           source="$RUNNER_TEMP/telegram-upstream"
           rm -rf "$source"
 
+          # Track the official source repository, not the Play Store release
+          # and not a separately scraped application-version announcement.
           git clone --depth 1 \
             --recurse-submodules \
             --shallow-submodules \
@@ -63,54 +65,52 @@ jobs:
             exit 1
           fi
 
+          revision="$(git -C "$source" rev-parse HEAD)"
           source_version="$(sed -n 's/^APP_VERSION_NAME=//p' "$source/gradle.properties" | head -n 1)"
           source_version_code="$(sed -n 's/^APP_VERSION_CODE=//p' "$source/gradle.properties" | head -n 1)"
-          revision="$(git -C "$source" rev-parse HEAD)"
 
-          test -n "$source_version" || {
-            echo "::error::Could not read APP_VERSION_NAME from official Telegram source."
-            exit 1
-          }
-          test -n "$source_version_code" || {
-            echo "::error::Could not read APP_VERSION_CODE from official Telegram source."
-            exit 1
-          }
+          test -n "$revision"
+          test -n "$source_version"
+          test -n "$source_version_code"
+          test -f "$source/gradlew"
+          test -f "$source/TMessagesProj/build.gradle"
+          test -d "$source/TMessagesProj_AppStandalone"
+          test -f "$source/TMessagesProj_Modules/media/core_settings.gradle"
 
           {
+            echo "revision=$revision"
             echo "source_version=$source_version"
             echo "source_version_code=$source_version_code"
-            echo "revision=$revision"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Official Telegram source version: $source_version ($source_version_code)"
-          echo "Official Telegram source revision: $revision"
+          echo "Latest official Telegram source revision: $revision"
+          echo "Source version: $source_version ($source_version_code)"
 
-      - name: Check whether the upstream source revision changed
-        id: version
+      - name: Check whether upstream source has changed
+        id: source
         shell: bash
         env:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
+          UPSTREAM_VERSION: ${{ steps.upstream.outputs.source_version }}
+          UPSTREAM_VERSION_CODE: ${{ steps.upstream.outputs.source_version_code }}
         run: |
           set -euo pipefail
-          current_revision="$(cat UPSTREAM_TELEGRAM_COMMIT)"
-          test -n "$current_revision" || {
-            echo "::error::Could not read the current upstream revision marker."
-            exit 1
-          }
+          current_revision="$(tr -d '\r\n' < UPSTREAM_TELEGRAM_COMMIT)"
 
-          echo "Current vendored upstream revision: $current_revision"
-          echo "Latest official upstream revision: $UPSTREAM_REVISION"
+          echo "Vendored upstream revision: $current_revision"
+          echo "Latest upstream revision: $UPSTREAM_REVISION"
+          echo "Latest upstream version: $UPSTREAM_VERSION ($UPSTREAM_VERSION_CODE)"
 
           if [ "$UPSTREAM_REVISION" = "$current_revision" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No new upstream source commit; migration and build are not required."
+            echo "No new upstream source commit. Stop without migration or build."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "A new upstream source commit is available; migration and build will proceed."
+            echo "New upstream source commit detected. Continue migration."
           fi
 
       - name: Move Telegram source from root into upstream
-        if: steps.version.outputs.changed == 'true'
+        if: steps.source.outputs.changed == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -167,7 +167,7 @@ jobs:
           test ! -e TMessagesProj_AppStandalone
 
       - name: Update upstream revision marker
-        if: steps.version.outputs.changed == 'true'
+        if: steps.source.outputs.changed == 'true'
         shell: bash
         env:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
@@ -177,7 +177,7 @@ jobs:
 
       - name: Verify vendored layout and stage exact changes
         id: changes
-        if: steps.version.outputs.changed == 'true'
+        if: steps.source.outputs.changed == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -239,16 +239,18 @@ jobs:
         if: always()
         shell: bash
         env:
-          SOURCE_REVISION: ${{ steps.upstream.outputs.revision }}
-          SOURCE_CHANGED: ${{ steps.version.outputs.changed }}
+          UPSTREAM_VERSION: ${{ steps.upstream.outputs.source_version }}
+          UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
+          SOURCE_CHANGED: ${{ steps.source.outputs.changed }}
           MIGRATION_CHANGED: ${{ steps.changes.outputs.changed }}
         run: |
           {
             echo "## Telegram Android source migration"
             echo
-            printf '%s\n' "- Latest upstream revision: ${SOURCE_REVISION:-not available}"
-            printf '%s\n' "- New upstream source detected: ${SOURCE_CHANGED:-not checked}"
+            printf '%s\n' "- Latest upstream version: ${UPSTREAM_VERSION:-not available}"
+            printf '%s\n' "- Latest upstream revision: ${UPSTREAM_REVISION:-not available}"
+            printf '%s\n' "- New source detected: ${SOURCE_CHANGED:-not checked}"
             printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
-            echo "- Build dispatch: runs only after a migration commit"
+            echo "- Build dispatch: only after a successful migration commit"
             echo "- Schedule: daily at 09:00 WIB"
           } >> "$GITHUB_STEP_SUMMARY"
