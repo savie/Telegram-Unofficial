@@ -45,26 +45,34 @@ jobs:
           test -f UPSTREAM_TELEGRAM_COMMIT
           test -f upstream/gradle.properties
 
-      - name: Discover latest Telegram stable release and matching source tag
+      - name: Discover latest Telegram stable release and matching source
         id: release
         shell: bash
         run: |
           set -euo pipefail
-          repository="https://github.com/TelegramMessenger/Telegram-Android.git"
           stable_page="$RUNNER_TEMP/telegram-stable.html"
-          master_props="$RUNNER_TEMP/telegram-master-gradle.properties"
+          messenger_refs="$RUNNER_TEMP/telegram-messenger-tags.txt"
+          org_refs="$RUNNER_TEMP/telegram-org-tags.txt"
+          messenger_props="$RUNNER_TEMP/telegram-messenger-gradle.properties"
+          org_props="$RUNNER_TEMP/telegram-org-gradle.properties"
+
           curl --fail --silent --show-error --location --retry 3 \
             https://t.me/s/TAndroidAPK -o "$stable_page"
-          refs="$(git ls-remote --tags --refs "$repository" 'refs/tags/release-*' | awk '{print $2}')"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://raw.githubusercontent.com/TelegramMessenger/Telegram-Android/master/gradle.properties -o "$master_props"
 
-          python3 - "$stable_page" "$refs" "$master_props" "$GITHUB_OUTPUT" <<'PY'
+          git ls-remote --tags --refs https://github.com/TelegramMessenger/Telegram-Android.git 'refs/tags/release-*' | awk '{print $2}' > "$messenger_refs"
+          git ls-remote --tags --refs https://github.com/TelegramOrg/Telegram-Android.git 'refs/tags/release-*' | awk '{print $2}' > "$org_refs"
+
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/TelegramMessenger/Telegram-Android/master/gradle.properties -o "$messenger_props"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/TelegramOrg/Telegram-Android/master/gradle.properties -o "$org_props"
+
+          python3 - "$stable_page" "$messenger_refs" "$org_refs" "$messenger_props" "$org_props" "$GITHUB_OUTPUT" <<'PY'
           import html
           import re
           import sys
 
-          page_path, refs, master_props_path, output = sys.argv[1:]
+          page_path, messenger_refs_path, org_refs_path, messenger_props_path, org_props_path, output = sys.argv[1:]
           page = html.unescape(open(page_path, encoding="utf-8").read())
           stable_matches = re.findall(r"(\d+\.\d+\.\d+)\s*\((\d+)\)", page)
           if not stable_matches:
@@ -76,48 +84,75 @@ jobs:
           )
           stable_code = int(stable_code_text)
           stable_key = (*map(int, stable_version.split(".")), stable_code)
+          tag_pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
 
-          pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
-          tags = []
-          for ref in refs.splitlines():
-              match = pattern.match(ref.strip())
-              if match:
-                  major, minor, patch, build = map(int, match.groups())
-                  tags.append(((major, minor, patch, build), ref.rsplit("/", 1)[-1]))
+          sources = [
+              {
+                  "name": "TelegramMessenger/Telegram-Android",
+                  "url": "https://github.com/TelegramMessenger/Telegram-Android.git",
+                  "raw": "https://raw.githubusercontent.com/TelegramMessenger/Telegram-Android/master/gradle.properties",
+                  "refs_path": messenger_refs_path,
+                  "props_path": messenger_props_path,
+                  "priority": 0,
+              },
+              {
+                  "name": "TelegramOrg/Telegram-Android",
+                  "url": "https://github.com/TelegramOrg/Telegram-Android.git",
+                  "raw": "https://raw.githubusercontent.com/TelegramOrg/Telegram-Android/master/gradle.properties",
+                  "refs_path": org_refs_path,
+                  "props_path": org_props_path,
+                  "priority": 1,
+              },
+          ]
 
-          matching = [tag for key, tag in tags if key == stable_key]
-          latest_source = max(tags)[1] if tags else "none"
-          props = open(master_props_path, encoding="utf-8").read()
-          master_version_match = re.search(r"^APP_VERSION_NAME=(.+)$", props, re.MULTILINE)
-          master_code_match = re.search(r"^APP_VERSION_CODE=(\d+)$", props, re.MULTILINE)
-          master_matches = (
-              master_version_match is not None
-              and master_code_match is not None
-              and master_version_match.group(1).strip() == stable_version
-              and int(master_code_match.group(1)) == stable_code
-          )
+          candidates = []
+          reports = []
+          for source in sources:
+              refs = open(source["refs_path"], encoding="utf-8").read().splitlines()
+              tags = []
+              for ref in refs:
+                  match = tag_pattern.match(ref.strip())
+                  if match:
+                      key = tuple(map(int, match.groups()))
+                      tags.append((key, ref.rsplit("/", 1)[-1]))
 
-          source_ref = matching[0] if matching else ("master" if master_matches else "")
+              matching_tags = [tag for key, tag in tags if key == stable_key]
+              props = open(source["props_path"], encoding="utf-8").read()
+              version_match = re.search(r"^APP_VERSION_NAME=(.+)$", props, re.MULTILINE)
+              code_match = re.search(r"^APP_VERSION_CODE=(\d+)$", props, re.MULTILINE)
+              master_matches = (
+                  version_match is not None
+                  and code_match is not None
+                  and version_match.group(1).strip() == stable_version
+                  and int(code_match.group(1)) == stable_code
+              )
+              source_ref = matching_tags[0] if matching_tags else ("master" if master_matches else "")
+              latest_tag = max(tags)[1] if tags else "none"
+              reports.append(f'{source["name"]}: matching_ref={source_ref or "none"}, latest_tag={latest_tag}')
+              if source_ref:
+                  candidates.append((source["priority"], source, source_ref))
+
           with open(output, "a", encoding="utf-8") as stream:
               stream.write(f"stable_version={stable_version}\n")
               stream.write(f"stable_version_code={stable_code}\n")
-              stream.write(f"latest_source_tag={latest_source}\n")
-              if source_ref:
+              stream.write(f"source_checks={len(sources)}\n")
+              for report in reports:
+                  print(report)
+              if candidates:
+                  _, selected, source_ref = sorted(candidates, key=lambda item: item[0])[0]
                   stream.write("available=true\n")
+                  stream.write(f"repository_url={selected['url']}\n")
+                  stream.write(f"repository_name={selected['name']}\n")
                   stream.write(f"tag={source_ref}\n")
                   stream.write(f"version={stable_version}\n")
                   stream.write(f"version_code={stable_code}\n")
+                  stream.write(f"latest_source_tag={source_ref}\n")
+                  print(f"Selected source: {selected['name']} @ {source_ref}")
               else:
                   stream.write("available=false\n")
                   stream.write("pending=true\n")
-
-          if matching:
-              print(f"Matching Telegram stable source tag found: {matching[0]}")
-          elif master_matches:
-              print("Telegram master source matches the latest stable release.")
-          else:
-              print(f"Telegram stable is {stable_version} ({stable_code}), but neither a matching source tag nor master source is published yet.")
-              print(f"Latest source tag currently visible: {latest_source}")
+                  stream.write("latest_source_tag=none\n")
+                  print(f"Telegram stable is {stable_version} ({stable_code}), but neither active source has a matching published source ref.")
           PY
 
       - name: Fetch exact published Telegram Android source recursively
@@ -126,6 +161,8 @@ jobs:
         shell: bash
         env:
           SOURCE_REF: ${{ steps.release.outputs.tag }}
+          SOURCE_REPOSITORY: ${{ steps.release.outputs.repository_url }}
+          SOURCE_REPOSITORY_NAME: ${{ steps.release.outputs.repository_name }}
           EXPECTED_VERSION: ${{ steps.release.outputs.version }}
           EXPECTED_VERSION_CODE: ${{ steps.release.outputs.version_code }}
         run: |
@@ -138,7 +175,7 @@ jobs:
             --recurse-submodules \
             --shallow-submodules \
             --jobs 8 \
-            https://github.com/TelegramMessenger/Telegram-Android.git "$source"
+            "$SOURCE_REPOSITORY" "$source"
 
           git -C "$source" submodule sync --recursive
           git -C "$source" submodule update --init --recursive --jobs 8
@@ -175,6 +212,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           echo "Telegram source release: $source_version ($source_version_code)"
+          echo "Published source repository: $SOURCE_REPOSITORY_NAME"
           echo "Published source ref: $SOURCE_REF"
           echo "Source revision: $revision"
 
@@ -228,7 +266,8 @@ jobs:
             echo "## Telegram Android source update pending"
             echo
             echo "Telegram stable release: ${{ steps.release.outputs.stable_version }} (${{ steps.release.outputs.stable_version_code }})"
-            echo "Latest source tag: ${{ steps.release.outputs.latest_source_tag }}"
+            echo "Checked sources: TelegramMessenger/Telegram-Android and TelegramOrg/Telegram-Android"
+            echo "Selected source ref: ${{ steps.release.outputs.latest_source_tag }}"
             echo "No matching source code for the current stable release is published yet. No migration or build was started; retrying at the next scheduled check."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -378,6 +417,7 @@ jobs:
             printf '%s\n' "- New source detected: ${SOURCE_CHANGED:-not checked}"
             printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
             echo "- Build dispatch: only after a successful migration commit"
-            echo "- Source: TelegramMessenger/Telegram-Android published source"
+            echo "- Sources checked: TelegramMessenger/Telegram-Android and TelegramOrg/Telegram-Android"
+          echo "- Selected source: ${{ steps.release.outputs.repository_name }}"
             echo "- Schedule: daily at 09:00 WIB"
           } >> "$GITHUB_STEP_SUMMARY"
