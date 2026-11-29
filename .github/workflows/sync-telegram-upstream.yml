@@ -122,7 +122,7 @@ jobs:
           find "$destination" -name .git -type d -prune -exec rm -rf {} +
           find "$destination" -name .git -type f -delete
           find "$destination" -name .gitmodules -type f -delete
-          printf '%s\\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
+          printf '%s\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
           rm -rf "$source"
 
           test -f upstream/gradlew
