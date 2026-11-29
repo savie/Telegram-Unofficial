@@ -45,41 +45,60 @@ jobs:
           test -f UPSTREAM_TELEGRAM_COMMIT
           test -f upstream/gradle.properties
 
-      - name: Discover latest published Telegram Android source tag
+      - name: Discover latest Telegram stable release and matching source tag
         id: release
         shell: bash
         run: |
           set -euo pipefail
           repository="https://github.com/DrKLO/Telegram.git"
+          stable_page="$RUNNER_TEMP/telegram-stable.html"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://t.me/s/TAndroidAPK -o "$stable_page"
           refs="$(git ls-remote --tags --refs "$repository" 'refs/tags/release-*' | awk '{print $2}')"
 
-          python3 - "$refs" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$stable_page" "$refs" "$GITHUB_OUTPUT" <<'PY'
+          import html
           import re
           import sys
 
-          refs, output = sys.argv[1], sys.argv[2]
-          pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
-          releases = []
+          page_path, refs, output = sys.argv[1:]
+          page = html.unescape(open(page_path, encoding="utf-8").read())
+          stable_match = re.search(r"(\d+\.\d+\.\d+)\s*\((\d+)\)", page)
+          if not stable_match:
+              raise SystemExit("::error::Could not identify the latest Telegram Android stable version from @TAndroidAPK.")
 
+          stable_version = stable_match.group(1)
+          stable_code = int(stable_match.group(2))
+          stable_key = (tuple(map(int, stable_version.split("."))), stable_code)
+
+          pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
+          tags = []
           for ref in refs.splitlines():
               match = pattern.match(ref.strip())
-              if not match:
-                  continue
-              major, minor, patch, build = map(int, match.groups())
-              releases.append(((major, minor, patch, build), ref.rsplit("/", 1)[-1]))
+              if match:
+                  major, minor, patch, build = map(int, match.groups())
+                  tags.append(((major, minor, patch, build), ref.rsplit("/", 1)[-1]))
 
+          matching = [tag for key, tag in tags if key == stable_key]
+          latest_source = max(tags)[1] if tags else "none"
           with open(output, "a", encoding="utf-8") as stream:
-              if not releases:
-                  stream.write("available=false\n")
-                  print("No published Android source release tags were found.")
+              stream.write(f"stable_version={stable_version}\n")
+              stream.write(f"stable_version_code={stable_code}\n")
+              stream.write(f"latest_source_tag={latest_source}\n")
+              if matching:
+                  stream.write("available=true\n")
+                  stream.write(f"tag={matching[0]}\n")
+                  stream.write(f"version={stable_version}\n")
+                  stream.write(f"version_code={stable_code}\n")
               else:
-                  version, tag = max(releases)
-                  version_name = ".".join(map(str, version[:3]))
-                  stream.write(f"available=true\n")
-                  stream.write(f"tag={tag}\n")
-                  stream.write(f"version={version_name}\n")
-                  stream.write(f"version_code={version[3]}\n")
-                  print(f"Latest published Telegram source tag: {tag}")
+                  stream.write("available=false\n")
+                  stream.write("pending=true\n")
+
+          if matching:
+              print(f"Matching Telegram stable source tag found: {matching[0]}")
+          else:
+              print(f"Telegram stable is {stable_version} ({stable_code}), but no matching published source tag exists yet.")
+              print(f"Latest source tag currently visible: {latest_source}")
           PY
 
       - name: Fetch exact published Telegram Android source recursively
@@ -146,6 +165,8 @@ jobs:
         shell: bash
         env:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
+          STABLE_VERSION: ${{ steps.release.outputs.stable_version }}
+          STABLE_VERSION_CODE: ${{ steps.release.outputs.stable_version_code }}
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.source_version }}
           UPSTREAM_VERSION_CODE: ${{ steps.upstream.outputs.source_version_code }}
         run: |
@@ -186,8 +207,9 @@ jobs:
           {
             echo "## Telegram Android source update pending"
             echo
-            echo "The matching Telegram Android source release is not yet available in DrKLO/Telegram."
-            echo "No migration or Android build was started. This check will retry on the next hourly run."
+            echo "Telegram stable release: ${{ steps.release.outputs.stable_version }} (${{ steps.release.outputs.stable_version_code }})"
+            echo "Latest source tag: ${{ steps.release.outputs.latest_source_tag }}"
+            echo "No matching source tag is published yet. No migration or build was started; retrying hourly."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Move Telegram source from root into upstream
