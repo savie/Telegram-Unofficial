@@ -41,7 +41,7 @@ jobs:
           test -f UPSTREAM_TELEGRAM_COMMIT
           test -f upstream/gradle.properties
 
-      - name: Fetch latest canonical Telegram Android source
+      - name: Fetch latest official Telegram Android source
         id: upstream
         shell: bash
         run: |
@@ -55,7 +55,7 @@ jobs:
             --recurse-submodules \
             --shallow-submodules \
             --jobs 8 \
-            https://github.com/DrKLO/Telegram.git "$source"
+            https://github.com/TelegramOrg/Telegram-Android.git "$source"
 
           git -C "$source" submodule sync --recursive
           git -C "$source" submodule update --init --recursive --jobs 8
@@ -83,7 +83,7 @@ jobs:
             echo "source_version_code=$source_version_code"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Latest canonical Telegram source revision: $revision"
+          echo "Latest official Telegram source revision: $revision"
           echo "Source version: $source_version ($source_version_code)"
 
       - name: Check whether upstream source has changed
