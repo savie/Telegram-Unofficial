@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   vendor-source:
-    name: Check Play Store and migrate matching Telegram source
+    name: Check official Telegram release and migrate matching source
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -220,7 +220,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "build: migrate Telegram source matching Play Store version"
+          git commit -m "build: migrate Telegram source matching official release"
           git push origin HEAD:master
 
       - name: Dispatch Android build
