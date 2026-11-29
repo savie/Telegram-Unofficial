@@ -46,8 +46,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --disable-pip-version-check google-play-scraper
-          python3 - <<'PY'
+          python3 -m venv "$RUNNER_TEMP/playstore-scraper-venv"
+          "$RUNNER_TEMP/playstore-scraper-venv/bin/pip" install --disable-pip-version-check google-play-scraper
+          "$RUNNER_TEMP/playstore-scraper-venv/bin/python" - <<'PY'
           import os
           from google_play_scraper import app
 
@@ -61,7 +62,7 @@ jobs:
               raise SystemExit("Google Play Store did not return a usable version.")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"version={version.strip()}\\n")
+              output.write(f"version={version.strip()}\n")
           print(f"Google Play Store Telegram version: {version}")
           PY
 
@@ -204,7 +205,7 @@ jobs:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
         run: |
           set -euo pipefail
-          printf '%s\\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
+          printf '%s\n' "$UPSTREAM_REVISION" > UPSTREAM_TELEGRAM_COMMIT
 
       - name: Verify vendored layout and stage exact changes
         id: changes
@@ -280,12 +281,12 @@ jobs:
           {
             echo "## Telegram Android migration"
             echo
-            printf '%s\\n' "- Google Play Store version: ${PLAY_STORE_VERSION:-not available}"
-            printf '%s\\n' "- Vendored version changed: ${VERSION_CHANGED:-not checked}"
-            printf '%s\\n' "- Matching source available: ${SOURCE_READY:-not checked}"
-            printf '%s\\n' "- Source version: ${SOURCE_VERSION:-not available}"
-            printf '%s\\n' "- Source revision: ${SOURCE_REVISION:-not available}"
-            printf '%s\\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
+            printf '%s\n' "- Google Play Store version: ${PLAY_STORE_VERSION:-not available}"
+            printf '%s\n' "- Vendored version changed: ${VERSION_CHANGED:-not checked}"
+            printf '%s\n' "- Matching source available: ${SOURCE_READY:-not checked}"
+            printf '%s\n' "- Source version: ${SOURCE_VERSION:-not available}"
+            printf '%s\n' "- Source revision: ${SOURCE_REVISION:-not available}"
+            printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
             echo "- Build dispatch: runs only after a migration commit"
             echo "- Schedule: every Monday at 09:00 WIB"
           } >> "$GITHUB_STEP_SUMMARY"
