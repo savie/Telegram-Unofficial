@@ -50,14 +50,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          repository="https://github.com/DrKLO/Telegram.git"
+          repository="https://github.com/TelegramMessenger/Telegram-Android.git"
           stable_page="$RUNNER_TEMP/telegram-stable.html"
           master_props="$RUNNER_TEMP/telegram-master-gradle.properties"
           curl --fail --silent --show-error --location --retry 3 \
             https://t.me/s/TAndroidAPK -o "$stable_page"
           refs="$(git ls-remote --tags --refs "$repository" 'refs/tags/release-*' | awk '{print $2}')"
           curl --fail --silent --show-error --location --retry 3 \
-            https://raw.githubusercontent.com/DrKLO/Telegram/master/gradle.properties -o "$master_props"
+            https://raw.githubusercontent.com/TelegramMessenger/Telegram-Android/master/gradle.properties -o "$master_props"
 
           python3 - "$stable_page" "$refs" "$master_props" "$GITHUB_OUTPUT" <<'PY'
           import html
@@ -138,7 +138,7 @@ jobs:
             --recurse-submodules \
             --shallow-submodules \
             --jobs 8 \
-            https://github.com/DrKLO/Telegram.git "$source"
+            https://github.com/TelegramMessenger/Telegram-Android.git "$source"
 
           git -C "$source" submodule sync --recursive
           git -C "$source" submodule update --init --recursive --jobs 8
@@ -378,6 +378,6 @@ jobs:
             printf '%s\n' "- New source detected: ${SOURCE_CHANGED:-not checked}"
             printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
             echo "- Build dispatch: only after a successful migration commit"
-            echo "- Source: DrKLO/Telegram published release tags"
+            echo "- Source: TelegramMessenger/Telegram-Android published source"
             echo "- Schedule: daily at 09:00 WIB"
           } >> "$GITHUB_STEP_SUMMARY"
