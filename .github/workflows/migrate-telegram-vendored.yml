@@ -75,7 +75,7 @@ jobs:
               key=lambda item: (tuple(map(int, item[0].split("."))), int(item[1]))
           )
           stable_code = int(stable_code_text)
-          stable_key = (tuple(map(int, stable_version.split("."))), stable_code)
+          stable_key = (*map(int, stable_version.split(".")), stable_code)
 
           pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
           tags = []
