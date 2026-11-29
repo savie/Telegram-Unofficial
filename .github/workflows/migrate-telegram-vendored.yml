@@ -2,7 +2,7 @@ name: Migrate Telegram Android to Vendored Source
 
 on:
   schedule:
-    - cron: "0 2 * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -41,21 +41,62 @@ jobs:
           test -f UPSTREAM_TELEGRAM_COMMIT
           test -f upstream/gradle.properties
 
-      - name: Fetch latest official Telegram Android source
-        id: upstream
+      - name: Discover latest published Telegram Android source tag
+        id: release
         shell: bash
+        run: |
+          set -euo pipefail
+          repository="https://github.com/DrKLO/Telegram.git"
+          refs="$(git ls-remote --tags --refs "$repository" 'refs/tags/release-*' | awk '{print $2}')"
+
+          python3 - "$refs" "$GITHUB_OUTPUT" <<'PY'
+          import re
+          import sys
+
+          refs, output = sys.argv[1], sys.argv[2]
+          pattern = re.compile(r"^refs/tags/release-(\d+)\.(\d+)\.(\d+)[_-](\d+)$")
+          releases = []
+
+          for ref in refs.splitlines():
+              match = pattern.match(ref.strip())
+              if not match:
+                  continue
+              major, minor, patch, build = map(int, match.groups())
+              releases.append(((major, minor, patch, build), ref.rsplit("/", 1)[-1]))
+
+          with open(output, "a", encoding="utf-8") as stream:
+              if not releases:
+                  stream.write("available=false\n")
+                  print("No published Android source release tags were found.")
+              else:
+                  version, tag = max(releases)
+                  version_name = ".".join(map(str, version[:3]))
+                  stream.write(f"available=true\n")
+                  stream.write(f"tag={tag}\n")
+                  stream.write(f"version={version_name}\n")
+                  stream.write(f"version_code={version[3]}\n")
+                  print(f"Latest published Telegram source tag: {tag}")
+          PY
+
+      - name: Fetch exact published Telegram Android source recursively
+        id: upstream
+        if: steps.release.outputs.available == 'true'
+        shell: bash
+        env:
+          SOURCE_TAG: ${{ steps.release.outputs.tag }}
+          EXPECTED_VERSION: ${{ steps.release.outputs.version }}
+          EXPECTED_VERSION_CODE: ${{ steps.release.outputs.version_code }}
         run: |
           set -euo pipefail
           source="$RUNNER_TEMP/telegram-upstream"
           rm -rf "$source"
 
-          # Track the official source repository, not the Play Store release
-          # and not a separately scraped application-version announcement.
           git clone --depth 1 \
+            --branch "$SOURCE_TAG" \
             --recurse-submodules \
             --shallow-submodules \
             --jobs 8 \
-            https://github.com/TelegramOrg/Telegram-Android.git "$source"
+            https://github.com/DrKLO/Telegram.git "$source"
 
           git -C "$source" submodule sync --recursive
           git -C "$source" submodule update --init --recursive --jobs 8
@@ -72,6 +113,14 @@ jobs:
           test -n "$revision"
           test -n "$source_version"
           test -n "$source_version_code"
+          test "$source_version" = "$EXPECTED_VERSION" || {
+            echo "::error::Source version does not match its published release tag."
+            exit 1
+          }
+          test "$source_version_code" = "$EXPECTED_VERSION_CODE" || {
+            echo "::error::Source version code does not match its published release tag."
+            exit 1
+          }
           test -f "$source/gradlew"
           test -f "$source/TMessagesProj/build.gradle"
           test -d "$source/TMessagesProj_AppStandalone"
@@ -83,11 +132,13 @@ jobs:
             echo "source_version_code=$source_version_code"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Latest official Telegram source revision: $revision"
-          echo "Source version: $source_version ($source_version_code)"
+          echo "Telegram source release: $source_version ($source_version_code)"
+          echo "Published source tag: $SOURCE_TAG"
+          echo "Source revision: $revision"
 
-      - name: Check whether upstream source has changed
+      - name: Check whether a newer published source release exists
         id: source
+        if: steps.release.outputs.available == 'true'
         shell: bash
         env:
           UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
@@ -96,18 +147,42 @@ jobs:
         run: |
           set -euo pipefail
           current_revision="$(tr -d '\r\n' < UPSTREAM_TELEGRAM_COMMIT)"
+          current_version="$(sed -n 's/^APP_VERSION_NAME=//p' upstream/gradle.properties | head -n 1)"
+          current_version_code="$(sed -n 's/^APP_VERSION_CODE=//p' upstream/gradle.properties | head -n 1)"
 
-          echo "Vendored upstream revision: $current_revision"
-          echo "Latest upstream revision: $UPSTREAM_REVISION"
-          echo "Latest upstream version: $UPSTREAM_VERSION ($UPSTREAM_VERSION_CODE)"
+          echo "Vendored version: $current_version ($current_version_code)"
+          echo "Published source version: $UPSTREAM_VERSION ($UPSTREAM_VERSION_CODE)"
+          echo "Vendored revision: $current_revision"
+          echo "Published source revision: $UPSTREAM_REVISION"
 
-          if [ "$UPSTREAM_REVISION" = "$current_revision" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No new upstream source commit. Stop without migration or build."
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "New upstream source commit detected. Continue migration."
-          fi
+          python3 - "$current_version" "$current_version_code" "$UPSTREAM_VERSION" "$UPSTREAM_VERSION_CODE" "$current_revision" "$UPSTREAM_REVISION" "$GITHUB_OUTPUT" <<'PY'
+          import re
+          import sys
+
+          current_version, current_code, new_version, new_code, current_sha, new_sha, output = sys.argv[1:]
+          parse = lambda value: tuple(int(part) for part in re.findall(r"\d+", value))
+          current_key = (parse(current_version), int(current_code))
+          new_key = (parse(new_version), int(new_code))
+
+          if new_key < current_key:
+              raise SystemExit("::error::Published source tag is older than the vendored Telegram source; refusing downgrade.")
+
+          changed = new_sha != current_sha or new_key > current_key
+          with open(output, "a", encoding="utf-8") as stream:
+              stream.write(f"changed={'true' if changed else 'false'}\n")
+          print("New published source release detected." if changed else "Vendored source already matches the latest published source release.")
+          PY
+
+      - name: Report that Telegram has no published source tag yet
+        if: steps.release.outputs.available != 'true'
+        shell: bash
+        run: |
+          {
+            echo "## Telegram Android source update pending"
+            echo
+            echo "No published release source tag is currently available in DrKLO/Telegram."
+            echo "No migration or Android build was started. This check will retry on the next hourly run."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Move Telegram source from root into upstream
         if: steps.source.outputs.changed == 'true'
@@ -252,5 +327,5 @@ jobs:
             printf '%s\n' "- New source detected: ${SOURCE_CHANGED:-not checked}"
             printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
             echo "- Build dispatch: only after a successful migration commit"
-            echo "- Schedule: daily at 09:00 WIB"
+            echo "- Source: DrKLO/Telegram published release tags"\n          echo "- Schedule: hourly"
           } >> "$GITHUB_STEP_SUMMARY"
