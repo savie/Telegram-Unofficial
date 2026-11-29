@@ -59,13 +59,29 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 \
             https://t.me/s/TAndroidAPK -o "$stable_page"
 
-          git ls-remote --tags --refs https://github.com/TelegramMessenger/Telegram-Android.git 'refs/tags/release-*' | awk '{print $2}' > "$messenger_refs"
-          git ls-remote --tags --refs https://github.com/TelegramOrg/Telegram-Android.git 'refs/tags/release-*' | awk '{print $2}' > "$org_refs"
+          if git ls-remote --tags --refs https://github.com/TelegramMessenger/Telegram-Android.git 'refs/tags/release-*' > "$RUNNER_TEMP/telegram-messenger-tag-refs.txt"; then
+            awk '{print $2}' "$RUNNER_TEMP/telegram-messenger-tag-refs.txt" > "$messenger_refs"
+          else
+            echo "::warning::TelegramMessenger source could not be queried; TelegramOrg remains an active fallback."
+            : > "$messenger_refs"
+          fi
+          if git ls-remote --tags --refs https://github.com/TelegramOrg/Telegram-Android.git 'refs/tags/release-*' > "$RUNNER_TEMP/telegram-org-tag-refs.txt"; then
+            awk '{print $2}' "$RUNNER_TEMP/telegram-org-tag-refs.txt" > "$org_refs"
+          else
+            echo "::warning::TelegramOrg source could not be queried; TelegramMessenger remains an active fallback."
+            : > "$org_refs"
+          fi
 
-          curl --fail --silent --show-error --location --retry 3 \
-            https://raw.githubusercontent.com/TelegramMessenger/Telegram-Android/master/gradle.properties -o "$messenger_props"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://raw.githubusercontent.com/TelegramOrg/Telegram-Android/master/gradle.properties -o "$org_props"
+          if ! curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/TelegramMessenger/Telegram-Android/master/gradle.properties -o "$messenger_props"; then
+            echo "::warning::TelegramMessenger master gradle.properties is unavailable; published tags will still be checked."
+            : > "$messenger_props"
+          fi
+          if ! curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/TelegramOrg/Telegram-Android/master/gradle.properties -o "$org_props"; then
+            echo "::warning::TelegramOrg master gradle.properties is unavailable; published tags will still be checked."
+            : > "$org_props"
+          fi
 
           python3 - "$stable_page" "$messenger_refs" "$org_refs" "$messenger_props" "$org_props" "$GITHUB_OUTPUT" <<'PY'
           import html
