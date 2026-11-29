@@ -212,8 +212,8 @@ jobs:
           pending = new_key < current_key
           changed = not pending and (new_sha != current_sha or new_key > current_key)
           with open(output, "a", encoding="utf-8") as stream:
-              stream.write(f"changed={'true' if changed else 'false'}\\n")
-              stream.write(f"pending={'true' if pending else 'false'}\\n")
+              stream.write(f"changed={'true' if changed else 'false'}\n")
+              stream.write(f"pending={'true' if pending else 'false'}\n")
           if pending:
               print("The public source tags are behind the vendored version; waiting for the matching Telegram source.")
           else:
