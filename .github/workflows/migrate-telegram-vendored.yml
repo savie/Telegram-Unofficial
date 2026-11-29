@@ -246,9 +246,9 @@ jobs:
           {
             echo "## Telegram Android source migration"
             echo
-            printf '%s\\n' "- Latest upstream revision: ${SOURCE_REVISION:-not available}"
-            printf '%s\\n' "- New upstream source detected: ${SOURCE_CHANGED:-not checked}"
-            printf '%s\\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
+            printf '%s\n' "- Latest upstream revision: ${SOURCE_REVISION:-not available}"
+            printf '%s\n' "- New upstream source detected: ${SOURCE_CHANGED:-not checked}"
+            printf '%s\n' "- Migration committed: ${MIGRATION_CHANGED:-not run}"
             echo "- Build dispatch: runs only after a migration commit"
             echo "- Schedule: daily at 09:00 WIB"
           } >> "$GITHUB_STEP_SUMMARY"
