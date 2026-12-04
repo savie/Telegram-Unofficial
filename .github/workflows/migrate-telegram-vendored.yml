@@ -267,7 +267,7 @@ jobs:
           require_path "$source/gradlew" file
           require_path "$source/TMessagesProj/build.gradle" file
           require_path "$source/TMessagesProj_AppStandalone" directory
-          require_path "$source/TMessagesProj_Modules/media/core_settings.gradle" file
+          require_path "$source/TMessagesProj_Modules/media/build-logic-settings/settings.gradle.kts" file
 
           {
             echo "revision=$revision"
@@ -381,7 +381,7 @@ jobs:
           test -f upstream/gradlew
           test -f upstream/TMessagesProj/build.gradle
           test -d upstream/TMessagesProj_AppStandalone
-          test -f upstream/TMessagesProj_Modules/media/core_settings.gradle
+          test -f upstream/TMessagesProj_Modules/media/build-logic-settings/settings.gradle.kts
           test -f .github/workflows/migrate-telegram-vendored.yml
           test -f .migration/run-vendoring
           test -d docs
@@ -417,7 +417,7 @@ jobs:
           test -f upstream/gradlew
           test -f upstream/TMessagesProj/build.gradle
           test -d upstream/TMessagesProj_AppStandalone
-          test -f upstream/TMessagesProj_Modules/media/core_settings.gradle
+          test -f upstream/TMessagesProj_Modules/media/build-logic-settings/settings.gradle.kts
           test -f UPSTREAM_TELEGRAM_COMMIT
           test -f .github/workflows/migrate-telegram-vendored.yml
           test -f .migration/run-vendoring
