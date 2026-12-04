@@ -473,6 +473,10 @@ bool coalesced(const std::string& type) {
 }
 
 constexpr int MAX_CANVASES = 64;
+/// The image URLs a widget's container keeps, each with what the backend decoded for it, and their bytes together:
+/// neither is let go while the widget lives, so a URL past either bound is an image that failed to load.
+constexpr size_t MAX_IMAGES = 1024;
+constexpr size_t MAX_IMAGE_URL_BYTES = 4 << 20;
 /// Layers: at most this many per widget, this many device pixels in all, and no track shorter
 /// than this (a frame or two is cheaper to paint than to hand over).
 constexpr size_t MAX_LAYERS = 256;
@@ -1424,7 +1428,18 @@ public:
         std::string url = src;
         if (images_.count(url)) return;
         Image img;
-        if (url.rfind("tw-canvas:", 0) == 0) {
+        const bool canvas = url.rfind("tw-canvas:", 0) == 0;
+        if (!canvas) {
+            // Not kept: the lookups of a URL that is not here answer as for an image that failed.
+            if (image_urls_ >= MAX_IMAGES || url.size() > MAX_IMAGE_URL_BYTES - image_url_bytes_) {
+                if (!images_refused_) r_.pending_violations_.push_back("image limit: more than " + std::to_string(MAX_IMAGES) + " images or " + std::to_string(MAX_IMAGE_URL_BYTES) + " bytes of their URLs");
+                images_refused_ = true;
+                return;
+            }
+            image_urls_++;
+            image_url_bytes_ += url.size();
+        }
+        if (canvas) {
             // The renderer's own source for a <canvas>: tw-canvas:<node id>/<w>x<h>, drawn from the backend's bitmap.
             int id = 0, w = 0, h = 0;
             if (std::sscanf(url.c_str() + 10, "%d/%dx%d", &id, &w, &h) == 3) {
@@ -2428,6 +2443,8 @@ private:
     litehtml::uint_ptr next_font_ = 0;
     std::unordered_map<std::string, Image> images_;
     int next_image_ = 0;
+    size_t image_urls_ = 0, image_url_bytes_ = 0;
+    bool images_refused_ = false;
     DisplayList list_;
     std::vector<Command> clips_;
     std::vector<std::vector<Command>> suspended_;
@@ -3855,16 +3872,19 @@ void Renderer::update_composition(double now) {
             }
             // The widest margin around it that nothing paints over.
             Rect at = bounds_under(p.box, m);
+            Rect room = at;
             for (float margin : {std::max(48.0f, std::max(p.box.w, p.box.h) / 2), 16.0f, 2.0f}) {
-                p.reach = Rect{at.x - margin, at.y - margin, at.w + 2 * margin, at.h + 2 * margin};
-                if (p.has_clip) p.reach = intersection(p.reach, p.clip);
+                room = Rect{at.x - margin, at.y - margin, at.w + 2 * margin, at.h + 2 * margin};
+                p.reach = p.has_clip ? intersection(room, p.clip) : room;
                 if (!container_->covered(el, p.reach, trace, others)) break;
             }
+            // A clip that all the room is inside, away from its corners, cuts nothing: the layer goes without.
+            // The room as it is before the clip cuts it: what is left of it is inside the clip always.
             if (p.has_clip) {
                 const Radii& q = p.clip_radii;
                 float corner = std::max({q.tlx, q.tly, q.trx, q.try_, q.brx, q.bry, q.blx, q.bly});
                 Rect inner{p.clip.x + corner, p.clip.y + corner, p.clip.w - 2 * corner, p.clip.h - 2 * corner};
-                if (contains(inner, p.reach)) p.has_clip = false;
+                if (contains(inner, room)) p.has_clip = false;
             }
             elements[id] = el;
             next.emplace(id, std::move(p));

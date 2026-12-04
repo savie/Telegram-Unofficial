@@ -7,7 +7,7 @@
 //!   carrying the attention keys/values, the nonlinear-attention input and the convolution tails between chunks,
 //!   as icefall's `streaming_forward` and the sherpa-onnx export do.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use crate::compat::F32Ext;
 use crate::fbank::{BINS, Fbank};
+use crate::pool::{copy, give, zeros};
 use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, ln, sigmoid, tanh};
 use alloc::format;
 
@@ -165,8 +166,14 @@ impl<'a> Tensors<'a> {
         let (v2, v3) = match r.take(4)? {
             b"TZF1" => (false, false),
             b"TZF2" => (true, false),
-            b"TZF3" => (true, true),
-            _ => return Err("not a tinyasr model file (TZF1/TZF2/TZF3)"),
+            // TZF4 (tinyasr 4): TZF3 + lang_dec (a version 3 library refuses it); TZF5 (tinyasr 5): may set
+            // "first_block_all" = 0, which a version 4 library would ignore and decode wrongly, so it refuses TZF5;
+            // TZF6 (tinyasr 6): the writing rules "lang.K.units" / "lang.K.ends" / "lang.K.trim" (Chinese: one unit per
+            // character, 。？！ end a sentence), which a version 5 library would ignore (a sentence as one word);
+            // TZF7 (tinyasr 7): optional VAD speech thresholds "vad_on" / "vad_off" (e.g. Arabic: ultra-soft 0.10 / 0.06),
+            // which a version 6 library would ignore
+            b"TZF3" | b"TZF4" | b"TZF5" | b"TZF6" | b"TZF7" => (true, true),
+            _ => return Err("not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)"),
         };
         let mut cfg = BTreeMap::new();
         for _ in 0..r.u32()? {
@@ -377,6 +384,7 @@ fn add_rows(x: &mut [f32], t: usize, work: usize, f: impl Fn(&[f32], usize, usiz
     crate::par::chunks_mut(x, rb * d, work, |b, xo| {
         let y = f(xo, b * rb, xo.len() / d);
         add(xo, &y);
+        give(y);
     });
 }
 
@@ -410,7 +418,9 @@ impl FeedForward {
         add_rows(x, t, 2 * t * k * self.inp.n(), |xb, _, r| {
             let mut h = self.inp.apply(xb, r);
             swoosh_l(&mut h);
-            self.out.apply(&h, r)
+            let o = self.out.apply(&h, r);
+            give(h);
+            o
         });
     }
 }
@@ -446,7 +456,7 @@ impl AttnWeights {
         let y = self.in_proj.apply(x, t);
         let w = y.len() / t;
         let qdim = h * qd;
-        let mut k = vec![0.0; t * qdim];
+        let mut k = zeros(t * qdim);
         for i in 0..t {
             k[i * qdim..(i + 1) * qdim].copy_from_slice(&y[i * w + qdim..i * w + 2 * qdim]);
         }
@@ -455,10 +465,10 @@ impl AttnWeights {
         // projected encodings of relative positions -(left + t - 1) ..= t - 1
         let np = left + 2 * t - 1;
         let p = self.pos.apply(pe, np);
-        let mut out = vec![0.0; h * t * tk];
+        let mut out = zeros(h * t * tk);
         // heads: one task each
         crate::par::chunks_mut(&mut out, t * tk, h * t * tk * (qd + pd), |hh, out| {
-            let (mut qh, mut kh, mut pt) = (vec![0.0; t * qd], vec![0.0; tk * qd], vec![0.0; pd * np]);
+            let (mut qh, mut kh, mut pt) = (zeros(t * qd), zeros(tk * qd), zeros(pd * np));
             // content scores: Q_h (t x qd) K_h^T, as one product
             for i in 0..t {
                 qh[i * qd..(i + 1) * qd].copy_from_slice(&y[i * w + hh * qd..i * w + (hh + 1) * qd]);
@@ -493,7 +503,9 @@ impl AttnWeights {
                 let inv = 1.0 / s;
                 row.iter_mut().for_each(|v| *v *= inv);
             }
+            [qh, kh, pt].into_iter().for_each(give);
         });
+        [y, k, p].into_iter().for_each(give);
         out
     }
 }
@@ -560,23 +572,26 @@ fn transpose(x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 /// out (t x heads*d): per head, weights (t x tk) times values (tk x heads*d, head slice).
 fn weighted(wts: &[f32], heads: usize, t: usize, tk: usize, v: &[f32], d: usize) -> Vec<f32> {
     let vd = v.len() / tk;
-    let mut out = vec![0.0; t * heads * d];
+    let mut out = zeros(t * heads * d);
     // heads: one task each
     let per_head = crate::par::map(heads, heads * t * tk * d, |hh| {
         // values of this head, transposed (d x tk): the right-hand matrix of W_h (t x tk) V_h
-        let mut vt = vec![0.0; d * tk];
+        let mut vt = zeros(d * tk);
         for j in 0..tk {
             for c in 0..d {
                 vt[c * tk + j] = v[j * vd + hh * d + c];
             }
         }
-        gemm(&wts[hh * t * tk..(hh + 1) * t * tk], t, &Packed::from_rows(&vt, d, tk), None)
+        let o = gemm(&wts[hh * t * tk..(hh + 1) * t * tk], t, &Packed::from_rows(&vt, d, tk), None);
+        give(vt);
+        o
     });
     for (hh, o) in per_head.iter().enumerate() {
         for i in 0..t {
             out[i * heads * d + hh * d..i * heads * d + (hh + 1) * d].copy_from_slice(&o[i * d..(i + 1) * d]);
         }
     }
+    per_head.into_iter().for_each(give);
     out
 }
 
@@ -594,6 +609,8 @@ impl SelfAttn {
         let o = weighted(wts, self.heads, t, tk, &v, d);
         let k = o.len() / t;
         add_rows(x, t, t * k * self.out.n(), |_, r0, r| self.out.apply(&o[r0 * k..(r0 + r) * k], r));
+        give(v);
+        give(o);
     }
 }
 
@@ -608,7 +625,7 @@ impl NonlinAttn {
     fn add_to(&self, x: &mut [f32], t: usize, wts: &[f32], tk: usize, cache: Option<&mut Vec<f32>>) {
         let hid = self.hid;
         let z = self.inp.apply(x, t);
-        let mut xs = vec![0.0; t * hid];
+        let mut xs = zeros(t * hid);
         crate::par::chunks_mut(&mut xs, 64 * hid, t * hid * 16, |b, o| {
             crate::kernels::vector(#[inline(always)] || {
                 for (i, row) in o.chunks_exact_mut(hid).enumerate() {
@@ -622,13 +639,16 @@ impl NonlinAttn {
         let xs = cat_cache(cache, xs);
         let o = weighted(&wts[..t * tk], 1, t, tk, &xs, hid);
         add_rows(x, t, t * hid * self.out.n(), |_, r0, r| {
-            let mut ob = o[r0 * hid..(r0 + r) * hid].to_vec();
+            let mut ob = copy(&o[r0 * hid..(r0 + r) * hid]);
             for (i, row) in ob.chunks_exact_mut(hid).enumerate() {
                 let zr = &z[(r0 + i) * 3 * hid + 2 * hid..(r0 + i + 1) * 3 * hid];
                 row.iter_mut().zip(zr).for_each(|(v, z)| *v *= z);
             }
-            self.out.apply(&ob, r)
+            let y = self.out.apply(&ob, r);
+            give(ob);
+            y
         });
+        [z, xs, o].into_iter().for_each(give);
     }
 }
 
@@ -651,7 +671,7 @@ impl Conv {
         let (d, k) = (self.dim, self.kernel);
         let lp = k / 2;
         // input projection and gate, row blocks: one task each
-        let mut g = vec![0.0; t * d];
+        let mut g = zeros(t * d);
         let rb = crate::par::block_rows(t, RB);
         crate::par::chunks_mut(&mut g, rb * d, 2 * t * d * d, |b, o| {
             let r = o.len() / d;
@@ -663,11 +683,12 @@ impl Conv {
                     }
                 }
             });
+            give(z);
         });
         // causal part over (left pad or cache) + this input
         let mut pad = match &cache {
-            Some(c) => (*c).clone(),
-            None => vec![0.0; lp * d],
+            Some(c) => copy(c),
+            None => zeros(lp * d),
         };
         pad.extend_from_slice(&g);
         if let Some(c) = cache {
@@ -676,7 +697,7 @@ impl Conv {
         let half = lp + 1;
         // depthwise, output projection and the residual, row blocks: one task each
         add_rows(x, t, t * d * (half + k + d), |_, r0, rows| {
-            let mut yo = vec![0.0; rows * d];
+            let mut yo = zeros(rows * d);
             let mut b = vec![0.0; d];
             for i in r0..r0 + rows {
                 let a = &mut yo[(i - r0) * d..(i - r0 + 1) * d];
@@ -693,8 +714,12 @@ impl Conv {
                 }
             }
             swoosh_r(&mut yo);
-            self.out.apply(&yo, rows)
+            let y = self.out.apply(&yo, rows);
+            give(yo);
+            y
         });
+        give(g);
+        give(pad);
     }
 }
 
@@ -726,7 +751,7 @@ struct Layer {
 
 impl Layer {
     fn forward(&self, x: &mut Vec<f32>, t: usize, st: Option<&mut LayerState>, left: usize, masked: &[bool], pe: &[f32]) {
-        let orig = x.clone();
+        let orig = copy(x);
         let tk = left + t;
         let (mut key, mut nl, mut v1, mut v2, mut c1, mut c2) = (None, None, None, None, None, None);
         if let Some(s) = st {
@@ -753,6 +778,8 @@ impl Layer {
             self.norm.apply(xo);
             bypass(&orig[b * rb * d..b * rb * d + xo.len()], xo, &self.bypass);
         });
+        give(orig);
+        give(w);
     }
 }
 
@@ -775,7 +802,7 @@ fn softmax(b: &[f32]) -> Vec<f32> {
 fn downsample(x: &[f32], t: usize, d: usize, w: &[f32]) -> (Vec<f32>, usize) {
     let ds = w.len();
     let dt = t.div_ceil(ds);
-    let mut out = vec![0.0; dt * d];
+    let mut out = zeros(dt * d);
     for i in 0..dt {
         for (k, wk) in w.iter().enumerate() {
             let s = (i * ds + k).min(t - 1);
@@ -796,16 +823,18 @@ impl Stack {
             run(&self.layers, x, t, st, left, &masked, pos_dim);
             return;
         }
-        let orig = x.clone();
+        let orig = copy(x);
         let (mut y, dt) = downsample(x, t, d, &self.down);
         masked.resize(left + dt, false);
         run(&self.layers, &mut y, dt, st, left, &masked, pos_dim);
-        let mut up = vec![0.0; t * d];
+        let mut up = zeros(t * d);
         for i in 0..t {
             up[i * d..(i + 1) * d].copy_from_slice(&y[(i / self.ds) * d..(i / self.ds + 1) * d]);
         }
         bypass(&orig, &mut up, &self.combine);
-        *x = up;
+        give(core::mem::replace(x, up));
+        give(orig);
+        give(y);
     }
 }
 
@@ -863,11 +892,11 @@ fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usi
     // output time rows per block: about 256 Ki values of im2col at a time
     let tb = ((1 << 18) / (fo * 9 * cin)).max(1);
     let n = lin.n();
-    let mut y = vec![0.0; (to + 2 * pad) * fo * n];
+    let mut y = zeros((to + 2 * pad) * fo * n);
     // blocks of tb output time rows: one task each
     crate::par::chunks_mut(&mut y[pad * fo * n..(pad + to) * fo * n], tb * fo * n, to * fo * 9 * cin * n, |blk, yo| {
         let (i0, nb) = (blk * tb, yo.len() / (fo * n));
-        let mut col = vec![0.0; nb * fo * 9 * cin];
+        let mut col = zeros(nb * fo * 9 * cin);
         for i in i0..i0 + nb {
             for j in 0..fo {
                 let row = &mut col[((i - i0) * fo + j) * 9 * cin..((i - i0) * fo + j + 1) * 9 * cin];
@@ -889,6 +918,8 @@ fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usi
         let mut yb = lin.apply(&col, nb * fo);
         swoosh_r(&mut yb);
         yo.copy_from_slice(&yb);
+        give(col);
+        give(yb);
     });
     (y, to, fo)
 }
@@ -900,8 +931,9 @@ impl Embed {
         // each output goes once the next convolution has read it
         let (x0, t, f) = conv3(feats, t, 80, 1, &self.c0, 1, 1, 1, 0);
         let (x1, t, f) = conv3(&x0, t, f, 8, &self.c1, 2, 2, 0, 0);
-        drop(x0);
+        give(x0);
         let (x, t, _) = conv3(&x1, t, f, 32, &self.c2, 1, 2, 0, pad);
+        give(x1);
         (x, t)
     }
 
@@ -911,11 +943,11 @@ impl Embed {
         let t = t_in - 6;
         let row = FW * C3;
         let tb = (RB / FW).max(1); // time rows per block (x 19 frequency rows each): one task each
-        let mut z = vec![0.0; t * row];
+        let mut z = zeros(t * row);
         let work = t * FW * (2 * C3 * self.pw1.n() + 49 * C3);
         crate::par::chunks_mut(&mut z, tb * row, work, |blk, zo| {
             let (i0, nb) = (blk * tb, zo.len() / row);
-            let mut y = vec![0.0; nb * row];
+            let mut y = zeros(nb * row);
             for i in i0..i0 + nb {
                 for f in 0..FW {
                     let a = &mut y[(i - i0) * row + f * C3..(i - i0) * row + (f + 1) * C3];
@@ -932,6 +964,7 @@ impl Embed {
             let mut zb = self.pw2.apply(&h, nb * FW);
             add(&mut zb, &rows[(3 + i0) * row..(3 + i0 + nb) * row]);
             zo.copy_from_slice(&zb);
+            [y, h, zb].into_iter().for_each(give);
         });
         z
     }
@@ -1124,6 +1157,9 @@ pub struct Model {
     stacks: Vec<Stack>,
     out_down: Vec<f32>,
     lang_vec: Vec<Vec<f32>>,
+    /// tinyasr 4: per-language vector added to the decoder output (empty in older files), so the language code
+    /// reaches the joiner at every step and not only the encoder input
+    lang_dec: Vec<Vec<f32>>,
     dec_emb: Emb,
     dec_conv: Vec<f32>, // dim x 4 x context (groups of 4 channels)
     dec_dim: usize,
@@ -1137,10 +1173,15 @@ pub struct Model {
     pub pieces: Vec<String>,
     /// The languages, in the model's order (its lang_embed rows and output blocks).
     pub langs: Vec<LangInfo>,
+    /// VAD speech hysteresis thresholds: speech starts above `vad_on` and ends at or below `vad_off` (TZF7: "vad_on" /
+    /// "vad_off" text settings; default 0.5 / 0.35).
+    pub vad_on: f32,
+    pub vad_off: f32,
 }
 
 /// A language of the model: its code and how its text is written, all from the model file (TZF3: "lang.K" = code,
-/// "lang.K.full_stop", "lang.K.quotes", "lang.K.own", "lang.K.syllables"; older files: [`legacy_langs`]).
+/// "lang.K.full_stop", "lang.K.quotes", "lang.K.own", "lang.K.syllables"; TZF6: "lang.K.units", "lang.K.ends",
+/// "lang.K.trim"; older files: [`legacy_langs`]).
 pub struct LangInfo {
     pub code: String,
     /// `code` NUL-terminated (the C API hands it out).
@@ -1151,13 +1192,29 @@ pub struct LangInfo {
     pub quotes: Option<(char, char)>,
     /// Letters of the shared token block only this language may write (another language's tokens with them are left out).
     pub own: String,
-    /// Words with Khmer letters come out as timed syllables (Khmer writes no spaces inside a phrase).
-    pub syllables: bool,
+    /// The timed units of a word ("lang.K.units": "word", "char", "khmer"; the TZF3 "lang.K.syllables" = 1 is Khmer).
+    pub units: Units,
+    /// Marks that end a sentence besides . ? ! … ។ ؟ ("lang.K.ends", Chinese 。？！).
+    pub ends: String,
+    /// Trailing marks dropped before an added full stop besides , ; : — – - ، ؛ ("lang.K.trim", Chinese ，、；：).
+    pub trim: String,
+}
+
+/// How a word is cut into timed units for the output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Units {
+    /// Whole words (spaces between words).
+    Word,
+    /// One unit per character of a script written without spaces (Chinese).
+    Char,
+    /// Khmer syllables (no spaces inside a phrase).
+    Khmer,
 }
 
 impl LangInfo {
     pub(crate) fn new(code: &str) -> LangInfo {
-        LangInfo { code: code.into(), code0: format!("{code}\0"), full_stop: '.', quotes: None, own: String::new(), syllables: false }
+        LangInfo { code: code.into(), code0: format!("{code}\0"), full_stop: '.', quotes: None, own: String::new(), units: Units::Word,
+                   ends: String::new(), trim: String::new() }
     }
 }
 
@@ -1180,7 +1237,7 @@ fn legacy_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
             let mut l = LangInfo::new(c);
             match c {
                 "uk" => l.own = "ґҐ".into(),
-                "km" => (l.full_stop, l.quotes, l.syllables) = ('។', Some(('“', '”')), true),
+                "km" => (l.full_stop, l.quotes, l.units) = ('។', Some(('“', '”')), Units::Khmer),
                 _ => {}
             }
             l
@@ -1201,16 +1258,28 @@ fn file_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
                 Some((c.next()?, c.next()?))
             });
             l.own = w.text.get(&format!("lang.{k}.own")).cloned().unwrap_or_default();
-            l.syllables = w.cfg.get(&format!("lang.{k}.syllables")).is_some_and(|&v| v != 0);
+            // Khmer files (en-km) set only the TZF3 syllable flag; a TZF6 file names its units
+            if w.cfg.get(&format!("lang.{k}.syllables")).is_some_and(|&v| v != 0) {
+                l.units = Units::Khmer;
+            }
+            match w.text.get(&format!("lang.{k}.units")).map(String::as_str) {
+                Some("char") => l.units = Units::Char,
+                Some("khmer") => l.units = Units::Khmer,
+                Some("word") => l.units = Units::Word,
+                Some(_) => return Err("model file: unknown lang.K.units"),
+                None => {}
+            }
+            l.ends = w.text.get(&format!("lang.{k}.ends")).cloned().unwrap_or_default();
+            l.trim = w.text.get(&format!("lang.{k}.trim")).cloned().unwrap_or_default();
             Ok(l)
         })
         .collect()
 }
 
 impl Model {
-    /// The place of the language with this code among the model's (None: the model has no such language).
+    /// The place of the language with this code (any case) among the model's (None: the model has no such language).
     pub fn lang_index(&self, code: &str) -> Option<usize> {
-        self.langs.iter().position(|l| l.code == code)
+        self.langs.iter().position(|l| l.code.eq_ignore_ascii_case(code))
     }
 }
 
@@ -1377,6 +1446,15 @@ impl Model {
             data => Emb::F32(data.f32(&dd), dec_dim),
         };
         let dec_conv = w.vec("decoder.conv.weight", dec_dim * 4 * context)?;
+        let lang_dec: Vec<Vec<f32>> = if w.has("lang_dec.weight") {
+            let ld = w.get("lang_dec.weight")?.1;
+            if ld.len() < n * dec_dim {
+                return Err(SHAPE);
+            }
+            (0..n).map(|k| ld[k * dec_dim..(k + 1) * dec_dim].to_vec()).collect()
+        } else {
+            Vec::new()
+        };
         // joiner: every id a language can emit (< shared + n * lang_size) has an output row and a decoder embedding
         let shared = w.c("shared", 0, 1 << 16)?;
         let size = w.c("lang_size", 0, 1 << 16)?;
@@ -1394,16 +1472,23 @@ impl Model {
         };
         let jb = w.vec("joiner.output_linear.bias", vocab)?;
         let (shared, size) = (shared as u32, size as u32);
+        // "first_block_all" (TZF5, 2026-11-23, fr-de): 0 = block 0 is the first language's own, not English for every
+        // language (the fr-de model has no English block: its de must not write fr pieces); absent or 1: as before
+        let first_all = w.cfg.get("first_block_all").is_none_or(|&v| v != 0);
         let out = (0..n as u32)
             .map(|k| {
-                // shared block + English; a shared piece with a letter some language owns (ґ: Ukrainian; reserved ids,
-                // tok_dir/extra.json) only for the languages that own it
-                let own = &langs[k as usize].own;
-                let other = |c: char| !own.contains(c) && langs.iter().any(|l| l.own.contains(c));
-                let mut ids: Vec<u32> =
-                    (0..shared + size).filter(|&i| i >= shared || !w.pieces.get(i as usize).is_some_and(|p| p.chars().any(other))).collect();
+                // shared block + English + the language's own block; a piece with a letter another language owns (ґ:
+                // Ukrainian; TZF6 Chinese: zh owns the Simplified-only characters, zh_tw the Traditional-only ones, so
+                // each code writes one script) only for the languages that own it
+                let mine: BTreeSet<char> = langs[k as usize].own.chars().collect();
+                let theirs: BTreeSet<char> = langs.iter().flat_map(|l| l.own.chars()).filter(|c| !mine.contains(c)).collect();
+                let first = if first_all || k == 0 { shared + size } else { shared };
+                let mut ids: Vec<u32> = (0..first).collect();
                 if k != 0 {
                     ids.extend(shared + k * size..shared + (k + 1) * size);
+                }
+                if !theirs.is_empty() {
+                    ids.retain(|&i| !w.pieces.get(i as usize).is_some_and(|p| p.chars().any(|c| theirs.contains(&c))));
                 }
                 let lw = match &jw {
                     Ok(q) => Weight::I8(QuantF::new(ids.len(), jdim, |j, p| q.code(ids[j] as usize, p), |j| q.scale(ids[j] as usize, 0))),
@@ -1443,12 +1528,14 @@ impl Model {
             None
         };
         let head = Head::load(&mut w, enc_dim, dec_dim)?;
+        let (vad_on, vad_off) = vad_thresholds(&w.text)?;
         Ok(Model {
             head,
             embed,
             stacks,
             out_down,
             lang_vec,
+            lang_dec,
             dec_emb,
             dec_conv,
             dec_dim,
@@ -1461,6 +1548,8 @@ impl Model {
             chunk,
             pieces: core::mem::take(&mut w.pieces),
             langs,
+            vad_on,
+            vad_off,
         })
     }
 
@@ -1473,17 +1562,17 @@ impl Model {
         for (s, st) in self.stacks.iter().enumerate() {
             if st.dim != cd {
                 // convert_num_channels: truncate or zero-pad to this stack's width
-                let mut y = vec![0.0; t * st.dim];
+                let mut y = zeros(t * st.dim);
                 let m = st.dim.min(cd);
                 for i in 0..t {
                     y[i * st.dim..i * st.dim + m].copy_from_slice(&cur[i * cd..i * cd + m]);
                 }
-                cur = y;
+                give(core::mem::replace(&mut cur, y));
                 cd = st.dim;
             }
             let ls = states.as_deref_mut().map(|all| &mut all[s][..]);
             st.forward(&mut cur, t, ls, left, masked, self.pos_dim);
-            outs.push(cur.clone());
+            outs.push(copy(&cur));
         }
         // full-dim output: the last stack, then the extra channels of earlier, wider stacks
         let last = self.stacks.len() - 1;
@@ -1496,7 +1585,7 @@ impl Model {
                 od = d;
             }
         }
-        let mut full = vec![0.0; t * od];
+        let mut full = zeros(t * od);
         for i in 0..t {
             let mut o = 0;
             for &(s, a, b) in &pieces {
@@ -1505,7 +1594,11 @@ impl Model {
                 o += b - a;
             }
         }
-        downsample(&full, t, od, &self.out_down)
+        let r = downsample(&full, t, od, &self.out_down);
+        give(full);
+        give(cur);
+        outs.into_iter().for_each(give);
+        r
     }
 
     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
@@ -1523,11 +1616,14 @@ impl Model {
         self.encode(e, tc, None, &[])
     }
 
-    fn decoder_out(&self, ctx: &[u32], h: &[f32]) -> Vec<f32> {
+    fn decoder_out(&self, ctx: &[u32], h: &[f32], lang: usize) -> Vec<f32> {
         let mut y = self.decoder_y(ctx);
         if let Some(l) = &self.lstm {
             let p = l.proj.apply(h, 1);
             y.iter_mut().zip(&p).for_each(|(a, b)| *a += l.gate * b);
+        }
+        if let Some(v) = self.lang_dec.get(lang) {
+            add(&mut y, v);
         }
         self.joiner.dec.apply(&y, 1)
     }
@@ -1594,6 +1690,13 @@ impl Model {
             let p = l.proj.apply(&hs, n);
             ys.iter_mut().zip(&p).for_each(|(a, b)| *a += l.gate * b);
         }
+        if !self.lang_dec.is_empty() {
+            for (b, dec) in decs.iter().enumerate() {
+                if let Some(v) = self.lang_dec.get(dec.lang) {
+                    add(&mut ys[b * d..(b + 1) * d], v);
+                }
+            }
+        }
         let o = self.joiner.dec.apply(&ys, n);
         let jd = o.len() / n;
         for (b, dec) in decs.iter_mut().enumerate() {
@@ -1620,7 +1723,15 @@ impl Model {
         if let Some(l) = &self.lstm {
             l.step(&self.dec_emb.row(id), &mut dec.h, &mut dec.c);
         }
-        dec.out = self.decoder_out(&dec.ctx, &dec.h);
+        dec.out = self.decoder_out(&dec.ctx, &dec.h, dec.lang);
+    }
+
+    /// Make `dec` decode for `lang` (its decoder output carries the language vector; a stream may switch language).
+    fn ensure_lang(&self, dec: &mut Decoding, lang: usize) {
+        if dec.lang != lang {
+            dec.lang = lang;
+            dec.out = self.decoder_out(&dec.ctx, &dec.h, lang);
+        }
     }
 
 
@@ -1645,6 +1756,7 @@ impl Model {
 
     /// Greedy RNN-T over encoder frames, continuing from `dec`.
     fn greedy(&self, enc: &[f32], t: usize, lang: usize, dec: &mut Decoding, frame0: u32) -> Vec<Token> {
+        self.ensure_lang(dec, lang);
         if let Some(dur) = &self.dur {
             return self.greedy_tdt(dur, enc, t, lang, dec, frame0);
         }
@@ -1676,6 +1788,9 @@ impl Model {
     /// language's tokens; the `beam` best (hypothesis, token) pairs survive, blank keeping the text; at most one token
     /// per frame; hypotheses with the same tokens are merged (log-add). Continues from `hyps`.
     fn beam_rnnt(&self, enc: &[f32], t: usize, lang: usize, hyps: &mut Vec<Hyp>, frame0: u32, beam: usize) {
+        for h in hyps.iter_mut() {
+            self.ensure_lang(&mut h.dec, lang);
+        }
         let ep = self.joiner.enc.apply(enc, t);
         let mut ihc = IhCache::default();
         let (out, ids) = &self.joiner.out[lang];
@@ -1743,7 +1858,7 @@ impl Model {
         if t == 0 {
             return Vec::new();
         }
-        buckets[0] = self.start_beam();
+        buckets[0] = self.start_beam(lang);
         for i in 0..t {
             let mut cur = core::mem::take(&mut buckets[i]);
             for _round in 0..=TDT_MAX_SYM {
@@ -1812,8 +1927,8 @@ impl Model {
         Model::best(&done)
     }
 
-    fn start_beam(&self) -> Vec<Hyp> {
-        vec![Hyp { dec: Decoding::new(self), logp: 0.0, toks: Vec::new(), pending: false }]
+    fn start_beam(&self, lang: usize) -> Vec<Hyp> {
+        vec![Hyp { dec: Decoding::new(self, lang), logp: 0.0, toks: Vec::new(), pending: false }]
     }
 
     fn best(hyps: &[Hyp]) -> Vec<Token> {
@@ -1867,24 +1982,35 @@ impl Model {
     /// instead of spinning between them (live re-decodes on a phone: ~10% fewer cycles, words ~7 ms later). The same
     /// results either way.
     pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool) -> Vec<Token> {
-        let fb = Fbank::new();
+        match self.encode_audio(audio, lang) {
+            Some((enc, te)) => self.search(&enc, te, lang, beam, serial_dec),
+            None => Vec::new(),
+        }
+    }
+
+    /// The full-context encoder output of `audio` (frames at 25 Hz x 512, their count); None if it is too short.
+    pub fn encode_audio(&self, audio: &[f32], lang: usize) -> Option<(Vec<f32>, usize)> {
         let t = Fbank::num_frames(audio.len());
         if t < 16 {
-            return Vec::new();
+            return None;
         }
-        let feats = fb.frames(audio, 0, t);
-        let (enc, te) = self.encode_full(&feats, t, lang);
+        let feats = Fbank::new().frames(audio, 0, t);
+        Some(self.encode_full(&feats, t, lang))
+    }
+
+    /// The decoding of an encoder output (`te` frames): beam search, or greedy for `beam` 1.
+    pub fn search(&self, enc: &[f32], te: usize, lang: usize, beam: usize, serial_dec: bool) -> Vec<Token> {
         let search = || {
             if beam > 1 {
                 if let Some(dur) = &self.dur {
-                    return self.beam_tdt(dur, &enc, te, lang, beam);
+                    return self.beam_tdt(dur, enc, te, lang, beam);
                 }
-                let mut hyps = self.start_beam();
-                self.beam_rnnt(&enc, te, lang, &mut hyps, 0, beam);
+                let mut hyps = self.start_beam(lang);
+                self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam);
                 return Model::best(&hyps);
             }
-            let mut dec = Decoding::new(self);
-            self.greedy(&enc, te, lang, &mut dec, 0)
+            let mut dec = Decoding::new(self, lang);
+            self.greedy(enc, te, lang, &mut dec, 0)
         };
         if serial_dec { crate::par::serial(search) } else { search() }
     }
@@ -1892,17 +2018,23 @@ impl Model {
     /// Second pass + P(the speaker has finished) from the end-of-turn head (None if the file has no head): the last
     /// HEAD_K encoder frames and the decoder output after the last text tokens (<eou>, id 12, skipped).
     pub fn full_head(&self, audio: &[f32], lang: usize) -> (Vec<Token>, Option<f32>) {
-        let fb = Fbank::new();
-        let t = Fbank::num_frames(audio.len());
-        if t < 16 {
+        match self.encode_audio(audio, lang) {
+            Some((enc, te)) => self.head_on(&enc, te, lang),
+            None => (Vec::new(), None),
+        }
+    }
+
+    /// `full_head` on an encoder output (`te` frames): greedy tokens, P(the speaker has finished). The output can then
+    /// be decoded with `search` too (`file.rs`).
+    pub fn head_on(&self, enc: &[f32], te: usize, lang: usize) -> (Vec<Token>, Option<f32>) {
+        if te == 0 {
             return (Vec::new(), None);
         }
-        let feats = fb.frames(audio, 0, t);
-        let (enc, te) = self.encode_full(&feats, t, lang);
-        let mut dec = Decoding::new(self);
-        let toks = self.greedy(&enc, te, lang, &mut dec, 0);
+        let d = self.stacks.iter().map(|s| s.dim).max().unwrap_or(0);
+        let enc = &enc[..te * d];
+        let mut dec = Decoding::new(self, lang);
+        let toks = self.greedy(enc, te, lang, &mut dec, 0);
         let p = self.head.as_ref().map(|h| {
-            let d = enc.len() / te.max(1);
             let n = te.min(HEAD_K);
             let mut last = vec![0.0; HEAD_K * d];
             last[(HEAD_K - n) * d..].copy_from_slice(&enc[(te - n) * d..te * d]);
@@ -1940,20 +2072,21 @@ pub struct Decoding {
     out: Vec<f32>,
     h: Vec<f32>, // LSTM state (empty without the LSTM)
     c: Vec<f32>,
+    lang: usize, // tinyasr 4: the language its decoder output is for (lang_dec)
     skip: usize, // TDT: frames of the next chunk already jumped over
     run: usize,  // TDT: zero-duration tokens in a row on the current frame
 }
 
 impl Decoding {
-    fn new(m: &Model) -> Decoding {
+    fn new(m: &Model, lang: usize) -> Decoding {
         let ctx = vec![0; m.context];
         let n = m.lstm.as_ref().map_or(0, |l| l.hidden);
         let (mut h, mut c) = (vec![0.0; n], vec![0.0; n]);
         if let Some(l) = &m.lstm {  // training runs the LSTM over [blank] + labels: the start state has seen blank
             l.step(&m.dec_emb.row(0), &mut h, &mut c);
         }
-        let out = m.decoder_out(&ctx, &h);
-        Decoding { ctx, out, h, c, skip: 0, run: 0 }
+        let out = m.decoder_out(&ctx, &h, lang);
+        Decoding { ctx, out, h, c, lang, skip: 0, run: 0 }
     }
 }
 
@@ -2014,7 +2147,7 @@ impl<'m> Stream<'m> {
             embed_cache: vec![0.0; 3 * FW * C3],
             states,
             processed: 0,
-            dec: Decoding::new(m),
+            dec: Decoding::new(m, lang),
             finished: false,
             keep_enc: false,
             enc: Vec::new(),
@@ -2089,5 +2222,46 @@ impl<'m> Stream<'m> {
         }
         let frame0 = (self.chunks * t / 2) as u32;
         m.greedy(&enc, te, self.lang, &mut self.dec, frame0)
+    }
+}
+
+/// Optional per-model VAD hysteresis thresholds (TZF7): `"vad_on"` / `"vad_off"` in [0, 1], with `vad_off <= vad_on`.
+fn vad_thresholds(text: &BTreeMap<String, String>) -> R<(f32, f32)> {
+    let parse_prob = |k: &str| -> R<Option<f32>> {
+        match text.get(k) {
+            Some(s) => {
+                let v: f32 = s.parse().map_err(|_| SETTING)?;
+                if v.is_finite() && (0.0..=1.0).contains(&v) { Ok(Some(v)) } else { Err(SETTING) }
+            }
+            None => Ok(None),
+        }
+    };
+    let vad_on = parse_prob("vad_on")?.unwrap_or(0.5);
+    let vad_off = parse_prob("vad_off")?.unwrap_or(if text.contains_key("vad_on") { vad_on * 0.7 } else { 0.35 });
+    if vad_off > vad_on {
+        return Err(SETTING);
+    }
+    Ok((vad_on, vad_off))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect()
+    }
+
+    #[test]
+    fn vad_thresholds_parse() {
+        assert_eq!(vad_thresholds(&map(&[])), Ok((0.5, 0.35)));
+        assert_eq!(vad_thresholds(&map(&[("vad_on", "0.10"), ("vad_off", "0.06")])), Ok((0.10, 0.06)));
+        assert_eq!(vad_thresholds(&map(&[("vad_on", "0.20")])), Ok((0.20, 0.14)));
+        assert_eq!(vad_thresholds(&map(&[("vad_on", "0.0"), ("vad_off", "0.0")])), Ok((0.0, 0.0)));
+        assert!(vad_thresholds(&map(&[("vad_on", "0.10"), ("vad_off", "0.20")])).is_err());
+        assert!(vad_thresholds(&map(&[("vad_on", "-0.1")])).is_err());
+        assert!(vad_thresholds(&map(&[("vad_on", "1.5")])).is_err());
+        assert!(vad_thresholds(&map(&[("vad_on", "nan")])).is_err());
+        assert!(vad_thresholds(&map(&[("vad_off", "bad")])).is_err());
     }
 }

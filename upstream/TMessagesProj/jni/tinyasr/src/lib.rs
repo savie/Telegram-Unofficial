@@ -45,6 +45,7 @@ mod file;
 mod no_std_runtime;
 mod onnx;
 mod par;
+mod pool;
 mod session;
 mod text;
 mod vad;
@@ -63,23 +64,27 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// Beam width of the full-context pass unless the host sets one ([`Options::beam`], [`Transcription::new`]); 1 is greedy.
 pub const DEFAULT_BEAM: usize = 4;
 
-/// Version of the library (its API and the model files it reads: TZF3, which names its languages, and the older
-/// TZF1/TZF2); C: `tinyasr_version()`.
+/// Version of the library (its API and the model files it reads: TZF7, which may set per-model VAD thresholds
+/// `"vad_on"` / `"vad_off"`, plus Silero VAD v5 and v6 support; TZF6, whose languages carry their writing rules
+/// (timed units per character for Chinese, its own sentence ends); TZF5, which may give the first token block to the
+/// first language alone (a model without English); TZF4, TZF3 plus a per-language decoder vector so a dialect code
+/// shapes the output; TZF3, which names its languages; the older TZF1/TZF2); C: `tinyasr_version()`.
 pub fn version() -> u32 {
-    3
+    7
 }
 
-/// The languages a recognition may use, as the host allows them (codes; places among the model's): one fixes it;
+/// The languages a recognition may use, as the host allows them (codes, any case: BCP 47 tags are case-insensitive;
+/// places among the model's): one fixes it;
 /// with several the recognizer picks (every full-context pass runs in each of them and keeps the transcript it is most
 /// sure of: that many times the cost of those passes). Only the model's own count; none of them (or empty): all of
 /// the model's.
 fn allowed(m: &Models, langs: &[&str]) -> Vec<usize> {
-    let l: Vec<usize> = (0..m.asr.langs.len()).filter(|&k| langs.contains(&m.asr.langs[k].code.as_str())).collect();
+    let l: Vec<usize> = (0..m.asr.langs.len()).filter(|&k| langs.iter().any(|c| c.eq_ignore_ascii_case(&m.asr.langs[k].code))).collect();
     if l.is_empty() { (0..m.asr.langs.len()).collect() } else { l }
 }
 
 /// A recognized word: its text (with punctuation) and times (s from the start of the audio). `join`: written without a
-/// space before it (Khmer: a word is cut into syllables, each with its own times).
+/// space before it (Khmer: a word is cut into syllables, Chinese into characters, each with its own times).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
     pub text: String,
@@ -107,7 +112,7 @@ pub struct Files<'a> {
     /// The recognizer (.tzf, uncompressed). If it has no end-of-turn head (`eou_head.*`, v5.6 on), a sentence ends
     /// only after 1.6 s of silence.
     pub asr: &'a [u8],
-    /// silero_vad.onnx (v5).
+    /// silero_vad.onnx (v5 or v6).
     pub vad: &'a [u8],
 }
 
@@ -148,9 +153,11 @@ impl Models {
     /// Runs `body` with this instance's threads.
     fn with_threads<R>(&self, body: impl FnOnce() -> R) -> R {
         #[cfg(feature = "std")]
-        return par::enter(self.exec.as_ref(), body);
+        let r = par::enter(self.exec.as_ref(), body);
         #[cfg(not(feature = "std"))]
-        body()
+        let r = body();
+        pool::clear(); // the pass's temporary buffers
+        r
     }
 
     /// The languages of the recognizer: the codes its file names, in its order.
@@ -206,10 +213,13 @@ pub struct Options {
     /// Beam width of the full-context pass (re-decodes of the open sentence); 1: greedy (fastest). Streaming text is
     /// always greedy.
     pub beam: usize,
+    /// Save CPU in live sessions (for low/mid-range devices): run the end-of-turn head once per pause on a shorter
+    /// window, count its time against the re-decode budget, and space out periodic re-decodes.
+    pub low_cpu: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { start_lang: String::new(), clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM }
+        Options { start_lang: String::new(), clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false }
     }
 }
