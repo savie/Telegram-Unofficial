@@ -186,17 +186,32 @@ jobs:
           source="$RUNNER_TEMP/telegram-upstream"
           rm -rf "$source"
 
-          git clone --depth 1 \
+          # Clone the exact selected ref first. Fetch submodules separately so optional
+          # nested test fixtures cannot abort the initial source checkout.
+          git clone --depth 1 --no-single-branch \
             --branch "$SOURCE_REF" \
-            --recurse-submodules \
-            --shallow-submodules \
-            --jobs 8 \
             "$SOURCE_REPOSITORY" "$source"
 
           git -C "$source" submodule sync --recursive
-          git -C "$source" submodule update --init --recursive --jobs 8
 
-          if git -C "$source" submodule status --recursive | grep -E '^[+U]'; then
+          # Telegram includes nested test262 fixtures that are not required by the
+          # Android application. Skip only those optional test-data submodules;
+          # every source/build submodule remains pinned to its recorded gitlink.
+          submodule_attempt=1
+          until git -c submodule.test262.update=none -C "$source" submodule update --init --recursive --jobs 4; do
+            if [ "$submodule_attempt" -ge 3 ]; then
+              echo "::error::Unable to fetch Telegram source submodules after 3 attempts."
+              git -C "$source" submodule status --recursive || true
+              exit 1
+            fi
+            echo "::warning::Submodule fetch attempt $submodule_attempt failed; retrying in 10 seconds."
+            sleep 10
+            submodule_attempt=$((submodule_attempt + 1))
+          done
+
+          submodule_status="$(git -C "$source" submodule status --recursive)"
+          printf '%s\\n' "$submodule_status"
+          if printf '%s\\n' "$submodule_status" | grep -E '^[+U]'; then
             echo "::error::An upstream submodule is not checked out at its recorded commit."
             exit 1
           fi
