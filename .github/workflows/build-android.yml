@@ -160,11 +160,44 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Compute native cache fingerprint
+        id: native-cache-fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint="$(python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          roots = (
+              Path("UPSTREAM_TELEGRAM_COMMIT"),
+              Path("upstream/TMessagesProj/jni"),
+              Path("upstream/TMessagesProj/build.gradle"),
+              Path("patches/build_cache"),
+          )
+          files = []
+          for root in roots:
+              if root.is_file():
+                  files.append(root)
+              elif root.is_dir():
+                  files.extend(path for path in root.rglob("*") if path.is_file())
+
+          digest = hashlib.sha256()
+          for path in sorted(files, key=lambda item: item.as_posix()):
+              digest.update(path.as_posix().encode())
+              digest.update(b"\\0")
+              digest.update(path.read_bytes())
+              digest.update(b"\\0")
+          print(digest.hexdigest())
+          PY
+          )"
+          echo "hash=$fingerprint" >> "$GITHUB_OUTPUT"
+
       - name: Restore fingerprinted native object cache
         uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/telebeta-native-cache
-          key: telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-${{ hashFiles('UPSTREAM_TELEGRAM_COMMIT', 'upstream/TMessagesProj/jni/**', 'upstream/TMessagesProj/build.gradle', 'patches/build_cache/**') }}-${{ hashFiles('upstream/TMessagesProj/jni/**/*.c', 'upstream/TMessagesProj/jni/**/*.cc', 'upstream/TMessagesProj/jni/**/*.cpp', 'upstream/TMessagesProj/jni/**/*.h', 'upstream/TMessagesProj/jni/**/*.hpp', 'upstream/TMessagesProj/jni/**/*.S') }}
+          key: telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-${{ steps.native-cache-fingerprint.outputs.hash }}
           restore-keys: |
             telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-
 
@@ -247,7 +280,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/telebeta-native-cache
-          key: telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-${{ hashFiles('UPSTREAM_TELEGRAM_COMMIT', 'upstream/TMessagesProj/jni/**', 'upstream/TMessagesProj/build.gradle', 'patches/build_cache/**') }}-${{ hashFiles('upstream/TMessagesProj/jni/**/*.c', 'upstream/TMessagesProj/jni/**/*.cc', 'upstream/TMessagesProj/jni/**/*.cpp', 'upstream/TMessagesProj/jni/**/*.h', 'upstream/TMessagesProj/jni/**/*.hpp', 'upstream/TMessagesProj/jni/**/*.S') }}
+          key: telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-${{ steps.native-cache-fingerprint.outputs.hash }}
 
       - name: Prepare R8 mapping artifact
         shell: bash
