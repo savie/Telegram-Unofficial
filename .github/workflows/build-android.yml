@@ -55,7 +55,7 @@ jobs:
           test -f upstream/TMessagesProj/build.gradle
           test -f upstream/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
           test -d upstream/TMessagesProj_AppStandalone
-          test -f upstream/TMessagesProj_Modules/media/core_settings.gradle
+          test -f upstream/TMessagesProj_Modules/media/build-logic-settings/settings.gradle.kts
 
           # Upstream source and recursive submodules are vendored as regular files under upstream/.
           if git ls-files --stage | awk '$1 == "160000" { print; found=1 } END { exit found ? 0 : 1 }'; then
@@ -91,7 +91,7 @@ jobs:
           test -f "$build_dir/upstream/gradlew"
           test -f "$build_dir/upstream/TMessagesProj/build.gradle"
           test -f "$build_dir/upstream/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
-          test -f "$build_dir/upstream/TMessagesProj_Modules/media/core_settings.gradle"
+          test -f "$build_dir/upstream/TMessagesProj_Modules/media/build-logic-settings/settings.gradle.kts"
           test -d "$build_dir/upstream/TMessagesProj_AppStandalone"
 
           chmod +x "$build_dir/upstream/gradlew"
