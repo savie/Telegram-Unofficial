@@ -19,7 +19,7 @@ def patch_privacy_settings_activity(source: str) -> str:
             1,
         ),
         (
-            "getMessagesController().autoarchiveAvailable || getUserConfig().isPremium()",
+            "getMessagesController().config.autoarchiveAvailable.get() || getUserConfig().isPremium()",
             "getMessagesController().autoarchiveAvailable || TeleBetaFreemium.hasAllAccess(currentAccount)",
             1,
         ),
