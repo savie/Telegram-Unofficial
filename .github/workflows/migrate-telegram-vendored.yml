@@ -233,21 +233,41 @@ jobs:
           source_version="$(sed -n 's/^APP_VERSION_NAME=//p' "$source/gradle.properties" | head -n 1)"
           source_version_code="$(sed -n 's/^APP_VERSION_CODE=//p' "$source/gradle.properties" | head -n 1)"
 
-          test -n "$revision"
-          test -n "$source_version"
-          test -n "$source_version_code"
+          require_value() {
+            local label="$1"
+            local value="$2"
+            if [ -z "$value" ]; then
+              echo "::error::Telegram source validation failed: $label is empty."
+              exit 1
+            fi
+          }
+          require_path() {
+            local path="$1"
+            local kind="$2"
+            if [ "$kind" = "file" ] && [ ! -f "$path" ]; then
+              echo "::error::Telegram source validation failed: required file is missing: $path"
+              exit 1
+            elif [ "$kind" = "directory" ] && [ ! -d "$path" ]; then
+              echo "::error::Telegram source validation failed: required directory is missing: $path"
+              exit 1
+            fi
+          }
+
+          require_value "source revision" "$revision"
+          require_value "APP_VERSION_NAME" "$source_version"
+          require_value "APP_VERSION_CODE" "$source_version_code"
           test "$source_version" = "$EXPECTED_VERSION" || {
-            echo "::error::Source version does not match its published release tag."
+            echo "::error::Source version does not match its published release tag: expected $EXPECTED_VERSION, got $source_version."
             exit 1
           }
           test "$source_version_code" = "$EXPECTED_VERSION_CODE" || {
-            echo "::error::Source version code does not match its published release tag."
+            echo "::error::Source version code does not match its published release tag: expected $EXPECTED_VERSION_CODE, got $source_version_code."
             exit 1
           }
-          test -f "$source/gradlew"
-          test -f "$source/TMessagesProj/build.gradle"
-          test -d "$source/TMessagesProj_AppStandalone"
-          test -f "$source/TMessagesProj_Modules/media/core_settings.gradle"
+          require_path "$source/gradlew" file
+          require_path "$source/TMessagesProj/build.gradle" file
+          require_path "$source/TMessagesProj_AppStandalone" directory
+          require_path "$source/TMessagesProj_Modules/media/core_settings.gradle" file
 
           {
             echo "revision=$revision"
