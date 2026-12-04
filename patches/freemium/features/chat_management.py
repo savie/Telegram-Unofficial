@@ -23,16 +23,16 @@ def patch_saved_messages_controller(source: str) -> str:
 
 def patch_dialogs_activity(source: str) -> str:
     return patch_local_premium_checks(source, (
-        ("totalCount > getMessagesController().dialogFiltersChatsLimitDefault && !getUserConfig().isPremium()",
-         "totalCount > getMessagesController().dialogFiltersChatsLimitDefault && !TeleBetaFreemium.hasAllAccess(currentAccount)", 1),
+        ("(totalCount > getMessagesController().config.dialogFiltersChatsLimitDefault.get() && !getUserConfig().isPremium()) || totalCount > getMessagesController().config.dialogFiltersChatsLimitPremium.get()",
+         "(totalCount > getMessagesController().config.dialogFiltersChatsLimitDefault.get() && !TeleBetaFreemium.hasAllAccess(currentAccount)) || totalCount > getMessagesController().config.dialogFiltersChatsLimitPremium.get()", 1),
         ("if (getUserConfig().isPremium()) {\n                    maxPinnedCount = getMessagesController().maxFolderPinnedDialogsCountPremium;",
          "if (TeleBetaFreemium.hasAllAccess(currentAccount)) {\n                    maxPinnedCount = getMessagesController().maxFolderPinnedDialogsCountPremium;", 1),
-        ("if (getUserConfig().isPremium()) {\n                    maxPinnedCount = getMessagesController().maxPinnedDialogsCountPremium;",
-         "if (TeleBetaFreemium.hasAllAccess(currentAccount)) {\n                    maxPinnedCount = getMessagesController().maxPinnedDialogsCountPremium;", 1),
+        ("if (getUserConfig().isPremium()) {\n                    maxPinnedCount = getMessagesController().config.maxPinnedDialogsCountPremium.get();",
+         "if (TeleBetaFreemium.hasAllAccess(currentAccount)) {\n                    maxPinnedCount = getMessagesController().config.maxPinnedDialogsCountPremium.get();", 1),
         ("if (UserConfig.getInstance(currentAccount).isPremium()) {\n                    maxPinnedCount = getMessagesController().maxFolderPinnedDialogsCountPremium;",
          "if (TeleBetaFreemium.hasAllAccess(currentAccount)) {\n                    maxPinnedCount = getMessagesController().maxFolderPinnedDialogsCountPremium;", 1),
-        ("getUserConfig().isPremium() ? getMessagesController().dialogFiltersPinnedLimitPremium : getMessagesController().dialogFiltersPinnedLimitDefault",
-         "TeleBetaFreemium.hasAllAccess(currentAccount) ? getMessagesController().dialogFiltersPinnedLimitPremium : getMessagesController().dialogFiltersPinnedLimitDefault", 1),
+        ("getUserConfig().isPremium() ? getMessagesController().config.dialogFiltersPinnedLimitPremium.get() : getMessagesController().config.dialogFiltersPinnedLimitDefault.get()",
+         "TeleBetaFreemium.hasAllAccess(currentAccount) ? getMessagesController().config.dialogFiltersPinnedLimitPremium.get() : getMessagesController().config.dialogFiltersPinnedLimitDefault.get()", 1),
         ("!getUserConfig().isPremium() && !getMessagesController().premiumFeaturesBlocked() && visibleByDownload && visibleByPosition",
          "!TeleBetaFreemium.hasAllAccess(currentAccount) && !getMessagesController().premiumFeaturesBlocked() && visibleByDownload && visibleByPosition", 1),
     ))
