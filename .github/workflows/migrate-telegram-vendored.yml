@@ -209,10 +209,23 @@ jobs:
             submodule_attempt=$((submodule_attempt + 1))
           done
 
-          submodule_status="$(git -C "$source" submodule status --recursive)"
-          printf '%s\\n' "$submodule_status"
-          if printf '%s\\n' "$submodule_status" | grep -E '^[+U]'; then
-            echo "::error::An upstream submodule is not checked out at its recorded commit."
+          # Git exits with status 1 when optional test262 fixtures are uninitialized.
+          # Capture the listing without masking failures in required submodules.
+          submodule_status="$(git -C "$source" submodule status --recursive || true)"
+          printf '%s\n' "$submodule_status"
+          if ! printf '%s\n' "$submodule_status" | awk '
+            {
+              state = substr($0, 1, 1)
+              path = $2
+              if (state == "+" || state == "U" ||
+                  (state == "-" && path !~ /(^|\/)test262$/)) {
+                print "::error::Invalid submodule checkout: " $0
+                invalid = 1
+              }
+            }
+            END { exit invalid }
+          '; then
+            echo "::error::A required upstream submodule is missing or not checked out at its recorded commit."
             exit 1
           fi
 
