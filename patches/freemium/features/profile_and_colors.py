@@ -584,12 +584,12 @@ def patch_profile_activity(source: str) -> str:
     )
     return _replace_exact(
         source,
-        "            peerColor = MessagesController.PeerColor.fromCollectible(user.emoji_status);",
-        """            TLRPC.TL_emojiStatusCollectible localProfileCollectible = TeleBetaLocalProfileStyle.getProfileCollectible(currentAccount, user);
+        "            final TLRPC.EmojiStatus emojiStatus = getMessagesController().isSuspiciousPeer(user.id) ? null : user.emoji_status;",
+        """            TLRPC.EmojiStatus emojiStatus = getMessagesController().isSuspiciousPeer(user.id) ? null : user.emoji_status;
+            TLRPC.TL_emojiStatusCollectible localProfileCollectible = TeleBetaLocalProfileStyle.getProfileCollectible(currentAccount, user);
             if (localProfileCollectible != null) {
-                user.emoji_status = localProfileCollectible;
-            }
-            peerColor = MessagesController.PeerColor.fromCollectible(user.emoji_status);""",
+                emojiStatus = localProfileCollectible;
+            }""",
         1,
         "ProfileActivity local collectible rendering",
     )
