@@ -515,6 +515,7 @@ def patch_peer_color_activity(source: str) -> str:
             final ArrayList<TL_account.updateColor> colorRequests = new ArrayList<>();
             if (me.color == null) {""",
         """            final TLRPC.User me = getUserConfig().getCurrentUser();
+            final ArrayList<TL_account.updateColor> colorRequests = new ArrayList<>();
             if (isTeleBetaLocalProfileStyleEnabled()) {
                 TeleBetaLocalProfileStyle.save(
                     currentAccount,
