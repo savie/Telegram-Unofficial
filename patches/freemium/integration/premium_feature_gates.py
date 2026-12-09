@@ -70,7 +70,6 @@ PREMIUM_GATE_TARGETS = {
         "messenger/ChatThemeController.java",),
     "Profile Badge": (
         "ui/ProfileActivity.java",
-        "ui/ProfileActivity2.java",
     ),
     "Paid Messages": ("ui/PrivacyControlActivity.java",),
     "Disable Sharing": (
@@ -104,7 +103,6 @@ PREMIUM_GATE_TARGETS = {
         "ui/Cells/AvailableReactionCell.java",),
     "Animated Profile Pictures": (
         "ui/ProfileActivity.java",
-        "ui/ProfileActivity2.java",
     ),
     "Premium Stickers": (
         "ui/Components/StickersAlert.java",
