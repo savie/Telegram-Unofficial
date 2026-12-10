@@ -1,3 +1,4 @@
+
 name: Build Android APK
 
 on:
@@ -137,70 +138,6 @@ jobs:
           }
           sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Set up ccache
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache
-          ccache --set-config=cache_dir=$HOME/.cache/ccache
-          ccache --set-config=max_size=5G
-          ccache --set-config=compression=true
-          ccache --set-config=compiler_check=content
-          mkdir -p "$RUNNER_TEMP/telebeta-native-cache"
-          ccache --set-config=cache_dir="$RUNNER_TEMP/telebeta-native-cache"
-          ccache --zero-stats
-          echo "CCACHE_DIR=$RUNNER_TEMP/telebeta-native-cache" >> "$GITHUB_ENV"
-          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
-          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
-          ccache --version
-
-      - name: Set up Gradle and restore caches
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
-
-      - name: Compute native cache fingerprint
-        id: native-cache-fingerprint
-        shell: bash
-        run: |
-          set -euo pipefail
-          fingerprint="$(python3 - <<'PY'
-          import hashlib
-          from pathlib import Path
-
-          roots = (
-              Path("UPSTREAM_TELEGRAM_COMMIT"),
-              Path("upstream/TMessagesProj/jni"),
-              Path("upstream/TMessagesProj/build.gradle"),
-              Path("patches/build_cache"),
-          )
-          files = []
-          for root in roots:
-              if root.is_file():
-                  files.append(root)
-              elif root.is_dir():
-                  files.extend(path for path in root.rglob("*") if path.is_file())
-
-          digest = hashlib.sha256()
-          for path in sorted(files, key=lambda item: item.as_posix()):
-              digest.update(path.as_posix().encode())
-              digest.update(b"\\0")
-              digest.update(path.read_bytes())
-              digest.update(b"\\0")
-          print(digest.hexdigest())
-          PY
-          )"
-          echo "hash=$fingerprint" >> "$GITHUB_OUTPUT"
-
-      - name: Restore fingerprinted native object cache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ runner.temp }}/telebeta-native-cache
-          key: telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-${{ steps.native-cache-fingerprint.outputs.hash }}
-          restore-keys: |
-            telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-
-
       - name: Apply Tele-ß patches
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -225,62 +162,9 @@ jobs:
           set -euo pipefail
           cd "$TELEBETA_BUILD_DIR/upstream"
           chmod +x gradlew
-          ./gradlew --no-daemon --build-cache --parallel \
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache --parallel \
             :TMessagesProj_AppStandalone:processAfatStandaloneGoogleServices \
             :TMessagesProj_AppStandalone:assembleAfatStandalone
-
-      - name: Remove previous C++ compilation cache snapshots
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          current_key="ccache-ndk27-${RUNNER_OS}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          export CURRENT_CACHE_KEY="$current_key"
-
-          old_cache_ids="$(gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
-            --jq '.actions_caches[]
-              | select(.ref == "refs/heads/master")
-              | select(.key | startswith("ccache-ndk27-Linux-"))
-              | select(.key != env.CURRENT_CACHE_KEY)
-              | .id')"
-
-          if [ -z "$old_cache_ids" ]; then
-            echo "No previous ccache snapshots to remove."
-            exit 0
-          fi
-
-          while IFS= read -r cache_id; do
-            [ -n "$cache_id" ] || continue
-            echo "Removing previous ccache snapshot ID $cache_id"
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$cache_id"
-          done <<< "$old_cache_ids"
-
-      - name: Show build cache statistics
-        if: always()
-        shell: bash
-        run: |
-          echo "===== CCACHE ====="
-          if command -v ccache >/dev/null 2>&1; then
-            ccache --show-stats || true
-            ccache --show-config || true
-          else
-            echo "ccache was not installed; an earlier workflow step may have failed."
-          fi
-          echo "===== GRADLE TASK CACHE SUMMARY ====="
-          if [ -n "${TELEBETA_BUILD_DIR:-}" ] && [ -d "$TELEBETA_BUILD_DIR" ]; then
-            find "$TELEBETA_BUILD_DIR" -path '*/build/*' -prune -o -name 'build-scan-data' -print | head -20 || true
-          fi
-          echo "===== CHECKOUT SOURCE STATUS ====="
-          git status --short
-
-      - name: Save fingerprinted native object cache
-        if: success()
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ runner.temp }}/telebeta-native-cache
-          key: telebeta-native-v2-${{ runner.os }}-ndk27-cmake322-ccache45-${{ steps.native-cache-fingerprint.outputs.hash }}
 
       - name: Prepare R8 mapping artifact
         shell: bash
@@ -319,4 +203,3 @@ jobs:
           name: tele-ß_${{ github.run_number }}
           path: ${{ runner.temp }}/telebeta-build/upstream/TMessagesProj_AppStandalone/build/outputs/apk/afat/standalone/app.apk
           if-no-files-found: error
-          retention-days: 14
