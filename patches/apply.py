@@ -11,7 +11,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from branding.patch import configure_api, configure_branding, configure_standalone_suffix
-from build_cache.patch import configure_native_build_cache
 from firebase.patch import configure_firebase, remove_library_google_services_plugin
 from freemium.patch import apply_freemium
 from signing.patch import configure_signing
@@ -40,7 +39,6 @@ def main() -> None:
     remove_library_google_services_plugin()
     configure_standalone_suffix()
     configure_firebase()
-    configure_native_build_cache()
     apply_freemium()
     print("All Tele-ß build patches applied.")
 
