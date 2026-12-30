@@ -536,8 +536,6 @@ def patch_peer_color_activity(source: str) -> str:
         1,
         "PeerColorActivity local profile style persistence",
     )
-        "PeerColorActivity local profile style persistence",
-    )
     source = _replace_exact(
         source,
         "                } else if (selectedColor < 7) {",
