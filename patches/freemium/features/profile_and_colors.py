@@ -49,7 +49,7 @@ public final class TeleBetaLocalProfileStyle {
         );
     }
 
-    private static boolean isCurrentUser(int account, TLRPC.User user) {
+    private static boolean isCurrentUser(int account, TLGen_User user) {
         return user != null
             && UserConfig.isValidAccount(account)
             && UserConfig.getInstance(account).getClientUserId() == user.id
@@ -84,7 +84,7 @@ public final class TeleBetaLocalProfileStyle {
         return result.toString();
     }
 
-    public static TLRPC.TL_peerColorCollectible getNameCollectible(int account, TLRPC.User user) {
+    public static TLRPC.TL_peerColorCollectible getNameCollectible(int account, TLGen_User user) {
         if (!isCurrentUser(account, user)) {
             return null;
         }
@@ -111,7 +111,7 @@ public final class TeleBetaLocalProfileStyle {
         return collectible;
     }
 
-    public static TLRPC.TL_emojiStatusCollectible getProfileCollectible(int account, TLRPC.User user) {
+    public static TLRPC.TL_emojiStatusCollectible getProfileCollectible(int account, TLGen_User user) {
         if (!isCurrentUser(account, user)) {
             return null;
         }
@@ -134,7 +134,7 @@ public final class TeleBetaLocalProfileStyle {
         return collectible;
     }
 
-    public static int getNameColor(int account, TLRPC.User user, int fallback) {
+    public static int getNameColor(int account, TLGen_User user, int fallback) {
         if (!isCurrentUser(account, user)) {
             return fallback;
         }
@@ -145,7 +145,7 @@ public final class TeleBetaLocalProfileStyle {
         return prefs == null ? fallback : prefs.getInt("name_color_" + user.id, fallback);
     }
 
-    public static int getProfileColor(int account, TLRPC.User user, int fallback) {
+    public static int getProfileColor(int account, TLGen_User user, int fallback) {
         if (!isCurrentUser(account, user)) {
             return fallback;
         }
@@ -156,7 +156,7 @@ public final class TeleBetaLocalProfileStyle {
         return prefs == null ? fallback : prefs.getInt("profile_color_" + user.id, fallback);
     }
 
-    public static long getProfileEmoji(int account, TLRPC.User user, long fallback) {
+    public static long getProfileEmoji(int account, TLGen_User user, long fallback) {
         if (!isCurrentUser(account, user)) {
             return fallback;
         }
@@ -168,7 +168,7 @@ public final class TeleBetaLocalProfileStyle {
         return prefs == null ? fallback : prefs.getLong("profile_emoji_" + user.id, fallback);
     }
 
-    public static long getProfileCollectibleId(int account, TLRPC.User user, long fallback) {
+    public static long getProfileCollectibleId(int account, TLGen_User user, long fallback) {
         TLRPC.TL_emojiStatusCollectible collectible = getProfileCollectible(account, user);
         return collectible == null ? fallback : collectible.collectible_id;
     }
@@ -265,12 +265,12 @@ def patch_user_object_profile_style(source: str) -> str:
     )
     replacements = (
         (
-            """    public static int getColorId(TLRPC.User user) {
+            """    public static int getColorId(TLGen_User user) {
         if (user == null) return 0;
         if (user.color instanceof TLRPC.TL_peerColor && (user.color.flags & 1) != 0) return user.color.color;
         return (int) (user.id % 7);
     }""",
-            """    public static int getColorId(TLRPC.User user) {
+            """    public static int getColorId(TLGen_User user) {
         if (user == null) return 0;
         int account = UserConfig.selectedAccount;
         TLRPC.TL_peerColorCollectible local = TeleBetaLocalProfileStyle.getNameCollectible(account, user);
@@ -285,12 +285,12 @@ def patch_user_object_profile_style(source: str) -> str:
             "UserObject.getColorId",
         ),
         (
-            """    public static int getProfileColorId(TLRPC.User user) {
+            """    public static int getProfileColorId(TLGen_User user) {
         if (user == null) return 0;
         if (user.profile_color instanceof TLRPC.TL_peerColor && (user.profile_color.flags & 1) != 0) return user.profile_color.color;
         return -1;
     }""",
-            """    public static int getProfileColorId(TLRPC.User user) {
+            """    public static int getProfileColorId(TLGen_User user) {
         if (user == null) return 0;
         int account = UserConfig.selectedAccount;
         TLRPC.TL_emojiStatusCollectible local = TeleBetaLocalProfileStyle.getProfileCollectible(account, user);
@@ -305,14 +305,14 @@ def patch_user_object_profile_style(source: str) -> str:
             "UserObject.getProfileColorId",
         ),
         (
-            """    public static long getProfileEmojiId(TLRPC.User user) {
+            """    public static long getProfileEmojiId(TLGen_User user) {
         if (user != null && user.emoji_status instanceof TLRPC.TL_emojiStatusCollectible) {
             return ((TLRPC.TL_emojiStatusCollectible) user.emoji_status).pattern_document_id;
         }
         if (user != null && user.profile_color != null && (user.profile_color.flags & 2) != 0) return user.profile_color.background_emoji_id;
         return 0;
     }""",
-            """    public static long getProfileEmojiId(TLRPC.User user) {
+            """    public static long getProfileEmojiId(TLGen_User user) {
         int account = UserConfig.selectedAccount;
         TLRPC.TL_emojiStatusCollectible local = TeleBetaLocalProfileStyle.getProfileCollectible(account, user);
         if (local != null) {
@@ -329,11 +329,11 @@ def patch_user_object_profile_style(source: str) -> str:
             "UserObject.getProfileEmojiId",
         ),
         (
-            """    public static long getOnlyProfileEmojiId(TLRPC.User user) {
+            """    public static long getOnlyProfileEmojiId(TLGen_User user) {
         if (user != null && user.profile_color instanceof TLRPC.TL_peerColor && (user.profile_color.flags & 2) != 0) return user.profile_color.background_emoji_id;
         return 0;
     }""",
-            """    public static long getOnlyProfileEmojiId(TLRPC.User user) {
+            """    public static long getOnlyProfileEmojiId(TLGen_User user) {
         if (TeleBetaLocalProfileStyle.getProfileCollectible(UserConfig.selectedAccount, user) != null) {
             return 0L;
         }
@@ -344,13 +344,13 @@ def patch_user_object_profile_style(source: str) -> str:
             "UserObject.getOnlyProfileEmojiId",
         ),
         (
-            """    public static long getProfileCollectibleId(TLRPC.User user) {
+            """    public static long getProfileCollectibleId(TLGen_User user) {
         if (user != null && user.emoji_status instanceof TLRPC.TL_emojiStatusCollectible) {
             return ((TLRPC.TL_emojiStatusCollectible) user.emoji_status).collectible_id;
         }
         return 0;
     }""",
-            """    public static long getProfileCollectibleId(TLRPC.User user) {
+            """    public static long getProfileCollectibleId(TLGen_User user) {
         long fallback = user != null && user.emoji_status instanceof TLRPC.TL_emojiStatusCollectible
             ? ((TLRPC.TL_emojiStatusCollectible) user.emoji_status).collectible_id : 0L;
         return TeleBetaLocalProfileStyle.getProfileCollectibleId(UserConfig.selectedAccount, user, fallback);
