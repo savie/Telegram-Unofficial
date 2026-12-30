@@ -511,8 +511,24 @@ def patch_peer_color_activity(source: str) -> str:
     )
     source = _replace_exact(
         source,
-        """            final TLRPC.User me = getUserConfig().getCurrentUser();
-            final ArrayList<TL_account.updateColor> colorRequests = new ArrayList<>();
+        """            final TLGen_User me = getUserConfig().getCurrentUser();
+            final ArrayList<TLMethod_account_updateColor> colorRequests = new ArrayList<>();
+            if (isTeleBetaLocalProfileStyleEnabled()) {
+                TeleBetaLocalProfileStyle.save(
+                    currentAccount,
+                    me.id,
+                    namePage.selectedColor,
+                    profilePage.selectedColor,
+                    profilePage.selectedEmoji,
+                    namePage.selectedPeerCollectible,
+                    profilePage.selectedEmojiCollectible
+                );
+                NotificationCenter.getInstance(currentAccount).postNotificationName(
+                    NotificationCenter.updateInterfaces,
+                    MessagesController.UPDATE_MASK_NAME | MessagesController.UPDATE_MASK_AVATAR
+                );
+                return;
+            }
             if (me.color == null) {""",
         """            final TLRPC.User me = getUserConfig().getCurrentUser();
             final ArrayList<TL_account.updateColor> colorRequests = new ArrayList<>();
