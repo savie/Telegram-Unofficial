@@ -30,6 +30,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.TLGen_User;
 
 import java.util.ArrayList;
 
